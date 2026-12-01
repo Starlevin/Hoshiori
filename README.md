@@ -45,6 +45,8 @@ cd android
 ./gradlew --no-daemon --max-workers=2 :app:assembleRelease :app:testReleaseUnitTest :app:lintRelease
 ```
 
+注意 `main` 分支当前仍为 0.6.0（compileSdk 35），克隆后直接按 `android/` 下的现有配置构建即可。上面要求的 SDK 36 只适用于 v0.7.8 标签及其对应的发布分支，两条版本线不要混用。
+
 Gradle 生成未签名 Release APK，分发前还需签名。覆盖更新必须使用原证书。
 
 ## 许可与数据
