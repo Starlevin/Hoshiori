@@ -22,3 +22,13 @@ APK 路径：`build/app/outputs/flutter-apk/app-debug.apk`。调试包使用调�
 后续主线用 Flutter；在正式版通过验收前，`main` 保留 Kotlin 原版。当前 Flutter 调试包只提供手动签到，后台计划及已有账号的续授权尚未开放。自动化测试不替代手机上的实际登录、授权、签到与删除流程验收，也不替代浅色、深色、纯黑和大字号下的玻璃效果检查。
 
 正式包须使用已验证的发布签名；若要覆盖同包名的 Kotlin 版本，先用旧 APK 验证证书一致，并完成从旧版升级时的本地数据迁移检查。不要用调试签名包当正式版。
+
+## 新版构建链预览
+
+此预览使用 Flutter 3.50.1、Dart 3.14、Gradle 9.3.1、AGP 9.1.1、Kotlin
+Gradle Plugin 2.4.10 和 JDK 17。Android 构建需要 SDK Platform 36、Build Tools 36.0.0
+和 NDK 28.2.13676358。目前旧插件仍需 AGP 9 的 Kotlin 和 DSL 兼容开关；不跳过 Flutter
+的构建依赖验证。
+
+本分支只生成调试 APK，不发布 Release，不替换 Kotlin 原版。真机验收仍需覆盖新旧安卓设备、
+折射和实底回退、滚动、登录授权及签到。默认外观仍按 Kotlin 原版布局，别把调试包当迁移包。

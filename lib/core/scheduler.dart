@@ -21,10 +21,7 @@ class SignScheduler {
   /// Must be called once (e.g. in main()) before any scheduling call.
   static Future<void> init() async {
     if (_initialized) return;
-    await Workmanager().initialize(
-      callbackDispatcher,
-      isInDebugMode: false,
-    );
+    await Workmanager().initialize(callbackDispatcher);
     _initialized = true;
   }
 
@@ -58,7 +55,7 @@ class SignScheduler {
         'hour': hour,
         'minute': minute,
       },
-      existingWorkPolicy: ExistingWorkPolicy.replace,
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.replace,
     );
   }
 

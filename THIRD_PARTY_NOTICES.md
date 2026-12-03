@@ -17,3 +17,7 @@ The public [Marchen-orz/MiyoQian constants](https://github.com/Marchen-orz/MiyoQ
 ## Runtime dependencies
 
 AndroidX, Jetpack Compose, WorkManager and lifecycle components (Apache-2.0); Kotlin and coroutines (Apache-2.0); OkHttp / Okio (Apache-2.0). Respective copyrights and licenses remain with their authors. Build dependencies are declared under `android/` and are not vendored here.
+
+## Liquid glass rendering
+
+The enhanced navigation material uses [liquiglass 1.0.0](https://pub.dev/packages/liquiglass/versions/1.0.0), Copyright 2026 Shayan, licensed under Apache-2.0. Its [license](licenses/liquiglass-LICENSE.txt) and [upstream notice](licenses/liquiglass-NOTICE.txt) are reproduced unmodified. The Hoshiori project license remains MIT.
