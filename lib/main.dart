@@ -287,46 +287,55 @@ class _RootShellState extends State<_RootShell> {
 
   @override
   Widget build(BuildContext context) {
+    final double bottom = MediaQuery.paddingOf(context).bottom;
+    final double scaledLabel = MediaQuery.textScalerOf(context).scale(12);
+    final double dockInset = bottom + 104 + max(0.0, scaledLabel - 12);
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: GlassBackground(
         pureBlack: widget.appearance.pureBlack,
-        child: Column(
+        child: Stack(
+          fit: StackFit.expand,
           children: <Widget>[
-            Expanded(
-              child: IndexedStack(
-                index: _index,
-                children: <Widget>[
-                  HomeScreen(controller: widget.controller),
-                  AccountsScreen(
-                    controller: widget.controller,
-                    onAddLogin: _openPlatformPicker,
-                  ),
-                  RecordsScreen(controller: widget.controller),
-                ],
-              ),
+            IndexedStack(
+              index: _index,
+              children: <Widget>[
+                HomeScreen(controller: widget.controller, dockInset: dockInset),
+                AccountsScreen(
+                  controller: widget.controller,
+                  onAddLogin: _openPlatformPicker,
+                  dockInset: dockInset,
+                ),
+                RecordsScreen(
+                    controller: widget.controller, dockInset: dockInset),
+              ],
             ),
-            SafeArea(
-              top: false,
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: GlassDock(
-                      items: _dockItems,
-                      currentIndex: _index,
-                      strength: widget.appearance.glassStrength,
-                      onTap: (int index) => setState(() => _index = index),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: SafeArea(
+                top: false,
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: GlassDock(
+                        items: _dockItems,
+                        currentIndex: _index,
+                        strength: widget.appearance.glassStrength,
+                        onTap: (int index) => setState(() => _index = index),
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(right: 16),
-                    child: IconButton.filledTonal(
-                      onPressed: _loginBusy ? null : _openSettings,
-                      tooltip: '外观设置',
-                      icon: const Icon(Icons.tune_rounded),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 16),
+                      child: IconButton.filledTonal(
+                        onPressed: _loginBusy ? null : _openSettings,
+                        tooltip: '外观设置',
+                        icon: const Icon(Icons.tune_rounded),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],

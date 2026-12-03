@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 enum GlassStrength { none, standard, ultra }
 
 extension _GlassStrengthX on GlassStrength {
-  double get blurSigma => this == GlassStrength.ultra ? 28.0 : 18.0;
-  double get surfaceAlpha => this == GlassStrength.ultra ? 0.32 : 0.45;
+  double get blurSigma => this == GlassStrength.ultra ? 24.0 : 14.0;
+  double get surfaceAlpha => this == GlassStrength.ultra ? 0.52 : 0.66;
 }
 
 class _GlassBorderPainter extends CustomPainter {
@@ -193,8 +193,21 @@ class GlassDock extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.all(16),
-      child: SafeArea(
-        top: false,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          boxShadow: strength == GlassStrength.none
+              ? const <BoxShadow>[]
+              : <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withOpacity(
+                      scheme.brightness == Brightness.dark ? 0.30 : 0.14,
+                    ),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+        ),
         child: ClipRRect(borderRadius: radius, child: bar),
       ),
     );
@@ -217,36 +230,58 @@ class _DockEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color foreground =
-        selected ? scheme.primary : scheme.onSurface.withOpacity(0.7);
+        selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant;
+    final BorderRadius radius = BorderRadius.circular(20);
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        margin: const EdgeInsets.symmetric(horizontal: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? scheme.primary.withOpacity(0.25) : Colors.transparent,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(item.icon, size: 22, color: foreground),
-            const SizedBox(height: 2),
-            Text(
-              item.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: foreground,
-                    fontWeight:
-                        selected ? FontWeight.w600 : FontWeight.w400,
+    return Semantics(
+      label: item.label,
+      button: true,
+      selected: selected,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: selected ? scheme.primaryContainer : Colors.transparent,
+            borderRadius: radius,
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: radius,
+              child: ExcludeSemantics(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Icon(item.icon, size: 22, color: foreground),
+                        const SizedBox(height: 2),
+                        Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: foreground,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                        ),
+                      ],
+                    ),
                   ),
+                ),
+              ),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -267,23 +302,26 @@ class GlassBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ColorScheme scheme = theme.colorScheme;
+    final bool useBlack = pureBlack && theme.brightness == Brightness.dark;
     final Color background =
-        pureBlack ? Colors.black : theme.scaffoldBackgroundColor;
+        useBlack ? Colors.black : theme.scaffoldBackgroundColor;
 
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
         ColoredBox(color: background),
-        Positioned(
-          top: -120,
-          left: -80,
-          child: _GradientBlob(size: 340, color: scheme.primary),
-        ),
-        Positioned(
-          bottom: -100,
-          right: -60,
-          child: _GradientBlob(size: 300, color: scheme.tertiary),
-        ),
+        if (!useBlack)
+          Positioned(
+            top: -120,
+            left: -80,
+            child: _GradientBlob(size: 340, color: scheme.primary),
+          ),
+        if (!useBlack)
+          Positioned(
+            bottom: -100,
+            right: -60,
+            child: _GradientBlob(size: 300, color: scheme.tertiary),
+          ),
         child,
       ],
     );
@@ -334,40 +372,42 @@ class GlassChip extends StatelessWidget {
     const BorderRadius radius = BorderRadius.all(Radius.circular(999));
     final Color accent = color ?? scheme.primary;
 
-    final Widget label = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: color != null ? accent : scheme.onSurface,
-            ),
+    // Chips are usually inside an already blurred card. A second filter
+    // adds raster work without improving the appearance of small labels.
+    final double opacity = switch (strength) {
+      GlassStrength.none => 1.0,
+      GlassStrength.standard => 0.76,
+      GlassStrength.ultra => 0.64,
+    };
+    final Color base = scheme.surfaceContainerHigh.withOpacity(opacity);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: color == null
+            ? base
+            : Color.alphaBlend(accent.withOpacity(0.12), base),
+        borderRadius: radius,
+        border: Border.all(color: scheme.outlineVariant.withOpacity(0.68)),
       ),
-    );
-
-    if (strength == GlassStrength.none) {
-      return Container(
-        decoration: BoxDecoration(
-          color: color != null
-              ? Color.alphaBlend(accent.withOpacity(0.20), scheme.surface)
-              : scheme.surfaceContainerHigh,
-          borderRadius: radius,
-          border: Border.all(color: accent.withOpacity(0.35)),
-        ),
-        child: label,
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-        child: Container(
-          decoration: BoxDecoration(
-            color: scheme.surface.withOpacity(0.35),
-            borderRadius: radius,
-            border: Border.all(color: Colors.white.withOpacity(0.25)),
-          ),
-          child: label,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (color != null) ...[
+              DecoratedBox(
+                decoration:
+                    BoxDecoration(color: accent, shape: BoxShape.circle),
+                child: const SizedBox(width: 6, height: 6),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              text,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurface,
+                  ),
+            ),
+          ],
         ),
       ),
     );

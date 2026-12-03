@@ -43,7 +43,6 @@ class SignScheduler {
     }
     await init();
 
-    await Workmanager().cancelByUniqueName(_dailyUniqueName);
     await Workmanager().registerPeriodicTask(
       _dailyUniqueName,
       _dailyTaskName,
@@ -73,7 +72,7 @@ class SignScheduler {
     final DateTime now = DateTime.now();
     DateTime next = DateTime(now.year, now.month, now.day, hour, minute);
     if (!next.isAfter(now)) {
-      next = next.add(const Duration(days: 1));
+      next = DateTime(now.year, now.month, now.day + 1, hour, minute);
     }
     return next.difference(now);
   }
@@ -86,13 +85,12 @@ class SignScheduler {
 /// automatically re-sent).
 @pragma('vm:entry-point')
 void callbackDispatcher() {
-  Workmanager().executeTask((String task, Map<String, dynamic>? inputData) async {
+  Workmanager()
+      .executeTask((String task, Map<String, dynamic>? inputData) async {
     try {
       final LocalSignEngine engine =
           LocalSignEngine(SignRepository(), SecureStore());
-      await engine.run().timeout(
-        const Duration(seconds: 180),
-      );
+      await engine.run().timeout(SignScheduler._runTimeout);
       return true;
     } on TimeoutException {
       // Result unknown after timeout: do not auto-retry, check records.

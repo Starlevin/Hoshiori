@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart' as crypto;
 
@@ -16,7 +17,10 @@ class SignTarget {
 
   @override
   bool operator ==(Object other) =>
-      other is SignTarget && other.id == id && other.name == name && other.serverId == serverId;
+      other is SignTarget &&
+      other.id == id &&
+      other.name == name &&
+      other.serverId == serverId;
 
   @override
   int get hashCode => Object.hash(id, name, serverId);
@@ -112,8 +116,10 @@ SignResult result(
   Set<String> captcha = const {},
 ]) {
   if (already.contains(code)) return const SignResult('already', '官方响应确认今日已签');
-  if (auth.contains(code)) return const SignResult('needs_action', '授权失效，请在官方应用重新登录后导入');
-  if (captcha.contains(code)) return const SignResult('needs_action', '请在官方应用完成人机验证');
+  if (auth.contains(code))
+    return const SignResult('needs_action', '授权失效，请在官方应用重新登录后导入');
+  if (captcha.contains(code))
+    return const SignResult('needs_action', '请在官方应用完成人机验证');
   if (code == ok) return const SignResult('success', '官方接口已接受签到，请以官方记录为准');
   return const SignResult('failed', '官方响应未确认成功，请在官方应用核对');
 }
@@ -128,20 +134,26 @@ final class Signing {
   static String mys(String t, String r) =>
       '$t,$r,' + md5('salt=d9200c846b10886e8c874fc33c8f308b&t=$t&r=$r');
 
-  static String tagged(String t, String r) => '$t,$r,' + md5('$t${r}1.2.5pUds3dfMkl');
+  static String tagged(String t, String r) =>
+      '$t,$r,' + md5('$t${r}1.2.5pUds3dfMkl');
 
-  static String skland(String path, String body, String time, String context, String token) {
+  static String skland(
+      String path, String body, String time, String context, String token) {
     final mac = crypto.Hmac(crypto.sha256, utf8.encode(token));
-    final hex = mac.convert(utf8.encode(path + body + time + context)).toString();
+    final hex =
+        mac.convert(utf8.encode(path + body + time + context)).toString();
     return md5(hex);
   }
 
   static String nonce(int n) {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    return List<String>.generate(n, (_) => chars[_random.nextInt(chars.length)]).join();
+    const chars =
+        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    return List<String>.generate(n, (_) => chars[_random.nextInt(chars.length)])
+        .join();
   }
 
-  static String now() => (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+  static String now() =>
+      (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
 }
 
 abstract interface class Transport {
@@ -165,7 +177,8 @@ class OfficialTransport implements Transport {
     'user.laohu.com',
   };
 
-  final HttpClient _client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+  final HttpClient _client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 5);
 
   @override
   Future<JsonObject> call(
@@ -177,7 +190,8 @@ class OfficialTransport implements Transport {
     Map<String, String>? form,
   }) async {
     final parsed = Uri.parse(url);
-    final hasCredentials = parsed.userInfo.split(':').any((part) => part.isNotEmpty);
+    final hasCredentials =
+        parsed.userInfo.split(':').any((part) => part.isNotEmpty);
     if (parsed.scheme != 'https' ||
         !_hosts.contains(parsed.host) ||
         parsed.port != 443 ||
@@ -187,7 +201,8 @@ class OfficialTransport implements Transport {
     var endpoint = parsed;
     if (query.isNotEmpty) {
       final params = <String, List<String>>{};
-      parsed.queryParametersAll.forEach((k, v) => params[k] = List<String>.of(v));
+      parsed.queryParametersAll
+          .forEach((k, v) => params[k] = List<String>.of(v));
       query.forEach((k, v) => params.putIfAbsent(k, () => <String>[]).add(v));
       endpoint = parsed.replace(queryParameters: params);
     }
@@ -196,7 +211,8 @@ class OfficialTransport implements Transport {
     if (method != 'GET') {
       if (form != null) {
         payload = utf8.encode(form.entries
-            .map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+            .map((e) =>
+                '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
             .join('&'));
         contentType = 'application/x-www-form-urlencoded';
       } else {

@@ -8,7 +8,12 @@ import 'glass.dart';
 
 /// Shared state for the three local-only screens.
 class HomeController extends ChangeNotifier {
-  HomeController({LocalSignEngine? engine}) : _engine = engine;
+  HomeController({LocalSignEngine? engine, SecureStore? credentials})
+      : _engine = engine,
+        _credentials = credentials ?? engine?.credentials ?? SecureStore();
+
+  final SecureStore _credentials;
+  bool _removingAccount = false;
 
   LocalSignEngine? _engine;
   SignRepository? _repository;
@@ -16,7 +21,6 @@ class HomeController extends ChangeNotifier {
   List<Account> accounts = const <Account>[];
   List<CheckRecord> todayRecords = const <CheckRecord>[];
   bool running = false;
-  String runTime = '08:10';
   GlassStrength glassStrength = GlassStrength.standard;
 
   /// Last user-facing failure, cleared on the next successful load.
@@ -28,7 +32,7 @@ class HomeController extends ChangeNotifier {
 
   SignRepository? get repository => _repository;
 
-  Future<void> load(SignRepository repo) async {
+  Future<void> load(SignRepository repo, {String? operationError}) async {
     _repository = repo;
     try {
       final List<Account> loadedAccounts = await repo.accounts();
@@ -36,47 +40,63 @@ class HomeController extends ChangeNotifier {
           await repo.records(SignRepository.day());
       accounts = List<Account>.unmodifiable(loadedAccounts);
       todayRecords = List<CheckRecord>.unmodifiable(loadedRecords);
-      lastError = null;
+      lastError = operationError;
     } catch (_) {
-      lastError = '无法读取本地数据，请稍后重试';
+      lastError = operationError ?? '无法读取本地数据，请稍后重试';
     }
     notifyListeners();
   }
 
   Future<void> checkinAll() async {
     final SignRepository? repo = _repository;
-    if (repo == null || running) return;
+    if (repo == null || running || _removingAccount) return;
     running = true;
     lastError = null;
     notifyListeners();
+    String? error;
     try {
       final LocalSignEngine engine =
-          _engine ??= LocalSignEngine(repo, SecureStore());
+          _engine ??= LocalSignEngine(repo, _credentials);
       await engine.run();
     } catch (_) {
-      lastError = '一键签到失败，请检查账号授权后重试';
+      error = '一键签到失败，请检查账号授权后重试';
+    } finally {
+      running = false;
+      await load(repo, operationError: error);
     }
-    running = false;
-    await load(repo);
   }
 
-  Future<void> removeAccount(Account account) async {
+  Future<bool> removeAccount(Account account) async {
     final SignRepository? repo = _repository;
-    if (repo == null) return;
-    try {
-      await repo.delete(account.id);
-      lastError = null;
-    } catch (_) {
-      lastError = '删除账号失败，请稍后重试';
+    if (repo == null || running || _removingAccount) {
+      lastError = '正在处理本地任务，请稍后再删除账号';
+      notifyListeners();
+      return false;
     }
-    await load(repo);
+    _removingAccount = true;
+    try {
+      await LocalSignEngine.removeAccount(repo, _credentials, account.id);
+      // Remove a successfully deleted account even if refreshing other rows fails.
+      accounts = List<Account>.unmodifiable(
+        accounts.where((item) => item.id != account.id),
+      );
+      todayRecords = List<CheckRecord>.unmodifiable(
+        todayRecords.where((item) => item.accountId != account.id),
+      );
+      await load(repo);
+      return true;
+    } catch (_) {
+      await load(repo, operationError: '未能完成删除，请稍后重试');
+      return false;
+    } finally {
+      _removingAccount = false;
+    }
   }
 
   Map<String, int> summary() {
     final Map<String, int> counts = <String, int>{};
     for (final CheckRecord record in todayRecords) {
-      counts.update(record.status, (int value) => value + 1,
-          ifAbsent: () => 1);
+      counts.update(record.status, (int value) => value + 1, ifAbsent: () => 1);
     }
     return counts;
   }
@@ -177,35 +197,35 @@ List<String> gameTitlesOf(Account account) {
 // ---------------------------------------------------------------------------
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({super.key, required this.controller, this.dockInset = 0});
 
   final HomeController controller;
+  final double dockInset;
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
-        return GlassBackground(
-          child: Scaffold(
-            backgroundColor: Colors.transparent,
-            body: SafeArea(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-                children: <Widget>[
-                  const _HomeHeader(),
-                  const SizedBox(height: 16),
-                  _OverviewCard(controller: controller),
-                  const SizedBox(height: 12),
-                  _PrimaryCheckinButton(controller: controller),
-                  const SizedBox(height: 8),
-                  _RunHint(controller: controller),
-                  const SizedBox(height: 12),
-                  _DailyPlanCard(controller: controller),
-                  const SizedBox(height: 12),
-                  _TodayQuickList(controller: controller),
-                ],
-              ),
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
+            bottom: false,
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 32 + dockInset),
+              children: <Widget>[
+                _HomeHeader(strength: controller.glassStrength),
+                const SizedBox(height: 16),
+                _OverviewCard(controller: controller),
+                const SizedBox(height: 12),
+                _PrimaryCheckinButton(controller: controller),
+                const SizedBox(height: 8),
+                _RunHint(controller: controller),
+                const SizedBox(height: 12),
+                _DailyPlanCard(controller: controller),
+                const SizedBox(height: 12),
+                _TodayQuickList(controller: controller),
+              ],
             ),
           ),
         );
@@ -215,7 +235,9 @@ class HomeScreen extends StatelessWidget {
 }
 
 class _HomeHeader extends StatelessWidget {
-  const _HomeHeader();
+  const _HomeHeader({required this.strength});
+
+  final GlassStrength strength;
 
   @override
   Widget build(BuildContext context) {
@@ -244,7 +266,7 @@ class _HomeHeader extends StatelessWidget {
             ],
           ),
         ),
-        const GlassChip(text: '本地模式'),
+        GlassChip(text: '本地模式', strength: strength),
       ],
     );
   }
@@ -260,7 +282,8 @@ class _OverviewCard extends StatelessWidget {
     final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final Map<String, int> counts = controller.summary();
-    final int pending = (counts['pending'] ?? 0) + (counts['needs_action'] ?? 0);
+    final int pending =
+        (counts['pending'] ?? 0) + (counts['needs_action'] ?? 0);
 
     return GlassCard(
       strength: controller.glassStrength,
@@ -279,6 +302,7 @@ class _OverviewCard extends StatelessWidget {
                     ? '执行中'
                     : '${controller.todayRecords.length} 项任务',
                 color: controller.running ? scheme.primary : null,
+                strength: controller.glassStrength,
               ),
             ],
           ),
@@ -340,11 +364,20 @@ class _CountTile extends StatelessWidget {
         Text(
           '$value',
           style: text.headlineSmall?.copyWith(
-            color: color,
+            color: Theme.of(context).colorScheme.onSurface,
             fontWeight: FontWeight.w700,
           ),
         ),
         const SizedBox(height: 2),
+        Container(
+          width: 12,
+          height: 3,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+        const SizedBox(height: 3),
         Text(
           label,
           style: text.bodySmall?.copyWith(
@@ -442,7 +475,7 @@ class _DailyPlanCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '每天 ${controller.runTime} 自动签到',
+                  '自动签到尚未启用，目前可手动签到',
                   style: text.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -575,10 +608,12 @@ class AccountsScreen extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onAddLogin,
+    this.dockInset = 0,
   });
 
   final HomeController controller;
   final VoidCallback onAddLogin;
+  final double dockInset;
 
   @override
   Widget build(BuildContext context) {
@@ -586,40 +621,41 @@ class AccountsScreen extends StatelessWidget {
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         final List<Account> accounts = controller.accounts;
-        return GlassBackground(
-          child: Scaffold(
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
+            title: const Text('账号'),
             backgroundColor: Colors.transparent,
-            appBar: AppBar(
-              title: const Text('账号'),
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-            ),
-            floatingActionButton: FloatingActionButton.extended(
+            elevation: 0,
+          ),
+          floatingActionButton: Padding(
+            padding: EdgeInsets.only(bottom: dockInset),
+            child: FloatingActionButton.extended(
               onPressed: onAddLogin,
               icon: const Icon(Icons.add_rounded),
               label: const Text('添加账号'),
             ),
-            body: accounts.isEmpty
-                ? const Center(
-                    child: _EmptyHint(
-                      icon: Icons.person_add_alt_1_rounded,
-                      title: '还没有绑定账号',
-                      subtitle: '点右下角「添加账号」，在官方页面登录后本机保存会话。',
-                    ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-                    itemCount: accounts.length,
-                    separatorBuilder: (BuildContext context, int index) =>
-                        const SizedBox(height: 12),
-                    itemBuilder: (BuildContext context, int index) {
-                      return _AccountCard(
-                        controller: controller,
-                        account: accounts[index],
-                      );
-                    },
-                  ),
           ),
+          body: accounts.isEmpty
+              ? const Center(
+                  child: _EmptyHint(
+                    icon: Icons.person_add_alt_1_rounded,
+                    title: '还没有绑定账号',
+                    subtitle: '点右下角「添加账号」，在官方页面登录后本机保存会话。',
+                  ),
+                )
+              : ListView.separated(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 96 + dockInset),
+                  itemCount: accounts.length,
+                  separatorBuilder: (BuildContext context, int index) =>
+                      const SizedBox(height: 12),
+                  itemBuilder: (BuildContext context, int index) {
+                    return _AccountCard(
+                      controller: controller,
+                      account: accounts[index],
+                    );
+                  },
+                ),
         );
       },
     );
@@ -652,12 +688,13 @@ class _AccountCard extends StatelessWidget {
         );
       },
     );
-    if (confirmed != true) return;
-    await controller.removeAccount(account);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已删除 ${account.nickname}')),
-    );
+    if (confirmed != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final bool removed = await controller.removeAccount(account);
+    if (!messenger.mounted) return;
+    final String message =
+        removed ? '已删除 ${account.nickname}' : controller.lastError ?? '未能删除账号';
+    messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _handleMenu(BuildContext context, String value) {
@@ -727,13 +764,13 @@ class _AccountCard extends StatelessWidget {
               PopupMenuButton<String>(
                 tooltip: '更多操作',
                 onSelected: (String value) => _handleMenu(context, value),
-                itemBuilder: (BuildContext context) =>
-                    const <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    value: 'relogin',
-                    child: Text('重新登录'),
-                  ),
-                  PopupMenuItem<String>(
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  if (controller.requestRelogin != null)
+                    const PopupMenuItem<String>(
+                      value: 'relogin',
+                      child: Text('重新登录'),
+                    ),
+                  const PopupMenuItem<String>(
                     value: 'delete',
                     child: Text('删除'),
                   ),
@@ -768,9 +805,11 @@ class _AccountCard extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class RecordsScreen extends StatelessWidget {
-  const RecordsScreen({super.key, required this.controller});
+  const RecordsScreen(
+      {super.key, required this.controller, this.dockInset = 0});
 
   final HomeController controller;
+  final double dockInset;
 
   @override
   Widget build(BuildContext context) {
@@ -778,31 +817,29 @@ class RecordsScreen extends StatelessWidget {
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         final List<Widget> groups = _buildGroups(context);
-        return GlassBackground(
-          child: Scaffold(
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
+            title: const Text('记录'),
             backgroundColor: Colors.transparent,
-            appBar: AppBar(
-              title: const Text('记录'),
-              backgroundColor: Colors.transparent,
-              elevation: 0,
-            ),
-            body: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-              children: <Widget>[
-                _TodaySummary(controller: controller),
-                const SizedBox(height: 12),
-                if (groups.isEmpty)
-                  const _EmptyHint(
-                    icon: Icons.fact_check_outlined,
-                    title: '今天还没有记录',
-                    subtitle: '完成一次签到后，每项任务的检查结果会出现在这里。',
-                  )
-                else
-                  ...groups,
-                const SizedBox(height: 20),
-                const _HistoryPlaceholder(),
-              ],
-            ),
+            elevation: 0,
+          ),
+          body: ListView(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 32 + dockInset),
+            children: <Widget>[
+              _TodaySummary(controller: controller),
+              const SizedBox(height: 12),
+              if (groups.isEmpty)
+                const _EmptyHint(
+                  icon: Icons.fact_check_outlined,
+                  title: '今天还没有记录',
+                  subtitle: '完成一次签到后，每项任务的检查结果会出现在这里。',
+                )
+              else
+                ...groups,
+              const SizedBox(height: 20),
+              _HistoryPlaceholder(strength: controller.glassStrength),
+            ],
           ),
         );
       },
@@ -871,7 +908,8 @@ class _TodaySummary extends StatelessWidget {
                 strength: controller.glassStrength,
               ),
               GlassChip(
-                text: '待确认 ${(counts['pending'] ?? 0) + (counts['needs_action'] ?? 0)}',
+                text:
+                    '待确认 ${(counts['pending'] ?? 0) + (counts['needs_action'] ?? 0)}',
                 color: const Color(0xFFF9A825),
                 strength: controller.glassStrength,
               ),
@@ -920,8 +958,7 @@ class _AccountRecordsCard extends StatelessWidget {
                   title.isEmpty ? '未知账号' : title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style:
-                      text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                  style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
               Text(
@@ -941,13 +978,16 @@ class _AccountRecordsCard extends StatelessWidget {
 }
 
 class _HistoryPlaceholder extends StatelessWidget {
-  const _HistoryPlaceholder();
+  const _HistoryPlaceholder({required this.strength});
+
+  final GlassStrength strength;
 
   @override
   Widget build(BuildContext context) {
     final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme scheme = Theme.of(context).colorScheme;
     return GlassCard(
+      strength: strength,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

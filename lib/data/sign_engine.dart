@@ -51,7 +51,13 @@ class SecureStore {
   final FlutterSecureStorage _storage;
 
   static const Set<String> _forbiddenFields = {
-    'password', 'passwd', 'pwd', 'smscode', 'sms_code', 'captcha', 'otp',
+    'password',
+    'passwd',
+    'pwd',
+    'smscode',
+    'sms_code',
+    'captcha',
+    'otp',
   };
 
   String _key(String id) => 'glasssign_local_$id';
@@ -167,7 +173,8 @@ class SignRepository {
             'CREATE TABLE pending_bindings(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, '
             "replaces_account TEXT UNIQUE REFERENCES accounts(id) ON DELETE RESTRICT, "
             "roles_verified INTEGER NOT NULL DEFAULT 0, available_games TEXT NOT NULL DEFAULT '')");
-        await db.execute('CREATE TABLE retired_credentials(account TEXT PRIMARY KEY)');
+        await db.execute(
+            'CREATE TABLE retired_credentials(account TEXT PRIMARY KEY)');
       },
     );
   }
@@ -175,7 +182,8 @@ class SignRepository {
   Map<String, dynamic> _decode(Object? text) =>
       jsonDecode(text as String) as Map<String, dynamic>;
 
-  Future<Map<String, dynamic>?> _accountData(DatabaseExecutor db, String id) async {
+  Future<Map<String, dynamic>?> _accountData(
+      DatabaseExecutor db, String id) async {
     final rows = await db.query('accounts',
         columns: ['data'], where: 'id=?', whereArgs: [id]);
     if (rows.isEmpty) return null;
@@ -326,8 +334,12 @@ class SignRepository {
       _pendingBindings(await _db);
 
   Future<List<PendingBinding>> _pendingBindings(DatabaseExecutor db) async {
-    final rows = await db.query('pending_bindings',
-        columns: ['account', 'replaces_account', 'roles_verified', 'available_games']);
+    final rows = await db.query('pending_bindings', columns: [
+      'account',
+      'replaces_account',
+      'roles_verified',
+      'available_games'
+    ]);
     return rows.map((row) {
       return PendingBinding(
         row['account'] as String,
@@ -344,8 +356,10 @@ class SignRepository {
   Future<PendingBinding?> pendingBinding(String id) async =>
       _pendingBinding(await _db, id);
 
-  Future<PendingBinding?> _pendingBinding(DatabaseExecutor db, String id) async =>
-      _firstOrNull((await _pendingBindings(db)).where((it) => it.accountId == id));
+  Future<PendingBinding?> _pendingBinding(
+          DatabaseExecutor db, String id) async =>
+      _firstOrNull(
+          (await _pendingBindings(db)).where((it) => it.accountId == id));
 
   Future<void> markPendingRoles(String id, bool verified,
       [List<String> available = const []]) async {
@@ -429,7 +443,8 @@ class SignRepository {
       // The new session already enumerated roles. Do not unlock uncertain sign submissions.
       await _clearDiscoveryFailure(txn, destination);
       if (pending.replacesAccountId == null) {
-        await txn.delete('pending_bindings', where: 'account=?', whereArgs: [id]);
+        await txn
+            .delete('pending_bindings', where: 'account=?', whereArgs: [id]);
         await _enabled(txn, id, true);
       } else {
         await txn.insert('retired_credentials', {'account': id},
@@ -442,8 +457,7 @@ class SignRepository {
 
   Future<List<String>> retiredCredentials() async {
     final db = await _db;
-    final rows =
-        await db.query('retired_credentials', columns: ['account']);
+    final rows = await db.query('retired_credentials', columns: ['account']);
     return rows.map((row) => row['account'] as String).toList();
   }
 
@@ -454,8 +468,8 @@ class SignRepository {
 
   Future<void> recoverInterrupted() async {
     final db = await _db;
-    final rows = await db.query('records',
-        columns: ['day', 'account', 'target', 'data']);
+    final rows = await db
+        .query('records', columns: ['day', 'account', 'target', 'data']);
     for (final row in rows) {
       final d = _decode(row['data']);
       if (d['status'] != 'running') continue;
@@ -631,9 +645,13 @@ class LocalSignEngine {
 
   static final _Mutex mutex = _Mutex();
 
-  static Future<String> addAccount(SignRepository repository,
-      SecureStore credentials, String provider, String nickname,
-      Map<String, dynamic> c, {String gameId = ''}) {
+  static Future<String> addAccount(
+      SignRepository repository,
+      SecureStore credentials,
+      String provider,
+      String nickname,
+      Map<String, dynamic> c,
+      {String gameId = ''}) {
     return mutex.withLock(() async {
       final id = _uuid();
       await credentials.save(id, GameCatalog.scope(provider, gameId, c));
@@ -644,6 +662,21 @@ class LocalSignEngine {
         rethrow;
       }
       return id;
+    });
+  }
+
+  /// Prevent a check-in from reading credentials while the account is removed.
+  static Future<void> removeAccount(
+      SignRepository repository, SecureStore credentials, String id) {
+    return mutex.withLock(() async {
+      final pending = await repository.pendingBindings();
+      if (pending.any((binding) => binding.replacesAccountId == id)) {
+        throw StateError('该账号还有待确认授权');
+      }
+      // Clear the credential first. If database deletion fails, retrying is safe;
+      // a partially deleted account is not left with a usable orphaned token.
+      await credentials.delete(id);
+      await repository.delete(id);
     });
   }
 
@@ -675,8 +708,8 @@ class LocalSignEngine {
         ProviderAdapter adapter;
         List<SignTarget> targets;
         try {
-          c = GameCatalog.scope(
-              account.provider, account.gameIds, await credentials.read(account.id));
+          c = GameCatalog.scope(account.provider, account.gameIds,
+              await credentials.read(account.id));
           final resolved = _adapters[account.provider];
           if (resolved == null) throw SignError('config', '平台尚未支持');
           adapter = resolved;
@@ -685,9 +718,7 @@ class LocalSignEngine {
           });
           await credentials.save(account.id, c);
           final bound = targets.any(_isBoundRole);
-          await repository.auth(
-              account.id,
-              bound ? 'valid' : 'needs_action',
+          await repository.auth(account.id, bound ? 'valid' : 'needs_action',
               bound ? '授权可读取角色；不代表签到成功' : '请在官方应用绑定角色');
           // Remove successful discovery claims; only actual task outcomes appear as success.
           await repository.finish(
@@ -754,8 +785,7 @@ class LocalSignEngine {
         });
         await credentials.save(id, c);
         final valid = targets.any(_isBoundRole);
-        final message =
-            valid ? '授权可读取角色，尚未验证真实签到' : '授权未发现角色，请到官方应用确认';
+        final message = valid ? '授权可读取角色，尚未验证真实签到' : '授权未发现角色，请到官方应用确认';
         await repository.auth(id, valid ? 'valid' : 'needs_action', message);
         return message;
       } catch (e) {
@@ -778,17 +808,17 @@ class LocalSignEngine {
         throw StateError('请先确认当前绑定');
       }
       try {
-        final c = GameCatalog.scope(
-            a.provider, GameCatalog.idsFor(a.provider), await credentials.read(id));
+        final c = GameCatalog.scope(a.provider, GameCatalog.idsFor(a.provider),
+            await credentials.read(id));
         Future<void> persist() {
-          return credentials.save(id, GameCatalog.scope(a.provider, a.gameIds, c));
+          return credentials.save(
+              id, GameCatalog.scope(a.provider, a.gameIds, c));
         }
 
         final adapter = _adapters[a.provider]!;
         final targets = await adapter.targets(c, () => persist());
         await persist();
-        final roles =
-            targets.where(_isBoundRole).map((it) => it.name).toList();
+        final roles = targets.where(_isBoundRole).map((it) => it.name).toList();
         final available = targets
             .map((it) => GameCatalog.gameForTarget(a.provider, it.id))
             .whereType<String>()
@@ -797,9 +827,7 @@ class LocalSignEngine {
         return DiscoverOutcome(
           roles,
           available.isNotEmpty,
-          available.isNotEmpty
-              ? '已读取可绑定游戏；保存前不会改变签到范围'
-              : '未读取到可绑定角色，请检查官方绑定',
+          available.isNotEmpty ? '已读取可绑定游戏；保存前不会改变签到范围' : '未读取到可绑定角色，请检查官方绑定',
           availableGameIds: available,
         );
       } catch (e) {
@@ -827,8 +855,7 @@ class LocalSignEngine {
           await credentials.save(id, c);
         });
         await credentials.save(id, c);
-        final roles =
-            targets.where(_isBoundRole).map((it) => it.name).toList();
+        final roles = targets.where(_isBoundRole).map((it) => it.name).toList();
         final available = targets
             .map((it) => GameCatalog.gameForTarget(a.provider, it.id))
             .whereType<String>()
