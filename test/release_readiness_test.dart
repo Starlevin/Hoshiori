@@ -136,28 +136,13 @@ void main() {
     expect(find.text('自动签到尚未启用，目前可手动签到'), findsOneWidget);
   });
 
-  testWidgets('dock is tappable and each visible tab target is at least 48 dp',
-      (tester) async {
-    var tapped = -1;
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: GlassDock(
-          items: const [
-            GlassDockItem(icon: Icons.home, label: '首页'),
-            GlassDockItem(icon: Icons.person, label: '账号'),
-          ],
-          currentIndex: 0,
-          strength: GlassStrength.ultra,
-          onTap: (index) => tapped = index,
-        ),
-      ),
-    ));
-    expect(find.byType(BackdropFilter), findsOneWidget);
-    final tap =
-        find.ancestor(of: find.text('账号'), matching: find.byType(InkWell));
-    expect(tester.getSize(tap).height, greaterThanOrEqualTo(48));
-    await tester.tap(find.text('账号'));
-    expect(tapped, 1);
+  test('surface strength follows the original tint progression', () {
+    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+    expect(GlassStrength.none.surfaceColor(scheme), scheme.surface);
+    expect(GlassStrength.standard.surfaceColor(scheme),
+        Color.lerp(scheme.surface, scheme.primary, 0.035));
+    expect(GlassStrength.ultra.surfaceColor(scheme),
+        Color.lerp(scheme.surface, scheme.primary, 0.085));
   });
 
   testWidgets(
@@ -183,6 +168,12 @@ void main() {
       home: const GlassBackground(pureBlack: true, child: SizedBox()),
     ));
     await tester.pumpAndSettle();
-    expect(blobs, findsNWidgets(2));
+    expect(blobs, findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is ColoredBox && widget.color == Colors.black,
+      ),
+      findsNothing,
+    );
   });
 }

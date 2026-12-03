@@ -197,34 +197,91 @@ List<String> gameTitlesOf(Account account) {
 // ---------------------------------------------------------------------------
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, required this.controller, this.dockInset = 0});
+  const HomeScreen({
+    super.key,
+    required this.controller,
+    this.dockInset = 0,
+    this.onAppearance,
+    this.onNavigate,
+  });
 
   final HomeController controller;
   final double dockInset;
+  final VoidCallback? onAppearance;
+  final ValueChanged<int>? onNavigate;
+
+  Future<void> _refresh() async {
+    final SignRepository? repository = controller.repository;
+    if (repository == null) return;
+    await controller.load(repository);
+  }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
+        final ColorScheme scheme = Theme.of(context).colorScheme;
+        final int accounts = controller.accounts.length;
+        final int records = controller.todayRecords.length;
         return Scaffold(
           backgroundColor: Colors.transparent,
           body: SafeArea(
             bottom: false,
             child: ListView(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, 32 + dockInset),
+              padding: EdgeInsets.fromLTRB(18, 16, 18, 32 + dockInset),
               children: <Widget>[
-                _HomeHeader(strength: controller.glassStrength),
-                const SizedBox(height: 16),
+                _HomeHeader(onAppearance: onAppearance),
+                const SizedBox(height: 14),
                 _OverviewCard(controller: controller),
-                const SizedBox(height: 12),
-                _PrimaryCheckinButton(controller: controller),
-                const SizedBox(height: 8),
-                _RunHint(controller: controller),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
+                PrimaryGlassButton(
+                  text: '一键签到',
+                  caption: '检查所有已启用游戏，今日成功项自动跳过',
+                  loading: controller.running,
+                  enabled: !controller.running,
+                  onClick: () => controller.checkinAll(),
+                ),
+                const SizedBox(height: 14),
+                if (controller.lastError != null) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    controller.lastError!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: scheme.error, fontSize: 12),
+                  ),
+                ],
                 _DailyPlanCard(controller: controller),
-                const SizedBox(height: 12),
-                _TodayQuickList(controller: controller),
+                const SizedBox(height: 14),
+                _ShortcutRow(
+                  accounts: accounts,
+                  records: records,
+                  onNavigate: onNavigate,
+                ),
+                if (accounts == 0) ...<Widget>[
+                  const SizedBox(height: 14),
+                  Text(
+                    '先到绑定页选择游戏，登录并确认角色后即可签到。',
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 13,
+                      height: 20 / 13,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                TextButton(
+                  onPressed: controller.running ? null : _refresh,
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Icon(Icons.refresh_rounded, size: 17),
+                      SizedBox(width: 6),
+                      Text('刷新本地状态'),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -235,15 +292,15 @@ class HomeScreen extends StatelessWidget {
 }
 
 class _HomeHeader extends StatelessWidget {
-  const _HomeHeader({required this.strength});
+  const _HomeHeader({this.onAppearance});
 
-  final GlassStrength strength;
+  final VoidCallback? onAppearance;
 
   @override
   Widget build(BuildContext context) {
-    final TextTheme text = Theme.of(context).textTheme;
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Expanded(
           child: Column(
@@ -251,22 +308,32 @@ class _HomeHeader extends StatelessWidget {
             children: <Widget>[
               Text(
                 '星栞',
-                style: text.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 2,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 25,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 4),
               Text(
-                '本地签到 · ${SignRepository.day()}',
-                style: text.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                '本机执行 · ${SignRepository.day()}',
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 12,
                 ),
               ),
             ],
           ),
         ),
-        GlassChip(text: '本地模式', strength: strength),
+        if (onAppearance != null)
+          IconButton(
+            onPressed: onAppearance,
+            tooltip: '外观主题',
+            icon: Icon(
+              Icons.palette_outlined,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
       ],
     );
   }
@@ -279,63 +346,97 @@ class _OverviewCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final Map<String, int> counts = controller.summary();
-    final int pending =
-        (counts['pending'] ?? 0) + (counts['needs_action'] ?? 0);
+    final int accounts = controller.accounts.length;
+    final int ok = (counts['success'] ?? 0) + (counts['already'] ?? 0);
+    final int action = counts['needs_action'] ?? 0;
+    final int failed = counts['failed'] ?? 0;
+
+    final String title;
+    if (controller.running) {
+      title = '正在检查签到';
+    } else if (accounts == 0) {
+      title = '准备开始';
+    } else if (ok > 0) {
+      title = '已完成 $ok 项签到';
+    } else {
+      title = '今天，准备就绪';
+    }
+    final String subtitle =
+        accounts == 0 ? '绑定游戏，开启你的每日签到' : '$accounts 条绑定 · 各游戏结果独立保存';
 
     return GlassCard(
       strength: controller.glassStrength,
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              Text(
-                '今日概览',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  ok > 0 ? Icons.check_circle_rounded : Icons.bolt_rounded,
+                  size: 24,
+                  color: scheme.onPrimaryContainer,
+                ),
               ),
-              const Spacer(),
-              GlassChip(
-                text: controller.running
-                    ? '执行中'
-                    : '${controller.todayRecords.length} 项任务',
-                color: controller.running ? scheme.primary : null,
-                strength: controller.glassStrength,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: scheme.onSurface,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
+          const SizedBox(height: 18),
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: scheme.outlineVariant.withOpacity(0.65),
+          ),
           const SizedBox(height: 16),
           Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
-              Expanded(
-                child: _CountTile(
-                  label: '成功',
-                  value: counts['success'] ?? 0,
-                  color: const Color(0xFF43A047),
-                ),
+              _SummaryNumber(
+                label: '成功 / 已签',
+                value: ok,
+                color: _mint(context),
               ),
-              Expanded(
-                child: _CountTile(
-                  label: '已签到',
-                  value: counts['already'] ?? 0,
-                  color: const Color(0xFF00897B),
-                ),
+              _SummaryNumber(
+                label: '需处理',
+                value: action,
+                color: _amber(context),
               ),
-              Expanded(
-                child: _CountTile(
-                  label: '待确认',
-                  value: pending,
-                  color: const Color(0xFFF9A825),
-                ),
-              ),
-              Expanded(
-                child: _CountTile(
-                  label: '失败',
-                  value: counts['failed'] ?? 0,
-                  color: scheme.error,
-                ),
+              _SummaryNumber(
+                label: '失败',
+                value: failed,
+                color: _rose(context),
               ),
             ],
           ),
@@ -345,8 +446,8 @@ class _OverviewCard extends StatelessWidget {
   }
 }
 
-class _CountTile extends StatelessWidget {
-  const _CountTile({
+class _SummaryNumber extends StatelessWidget {
+  const _SummaryNumber({
     required this.label,
     required this.value,
     required this.color,
@@ -358,30 +459,23 @@ class _CountTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final TextTheme text = Theme.of(context).textTheme;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(
           '$value',
-          style: text.headlineSmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Container(
-          width: 12,
-          height: 3,
-          decoration: BoxDecoration(
+          style: TextStyle(
             color: color,
-            borderRadius: BorderRadius.circular(8),
+            fontSize: 29,
+            fontWeight: FontWeight.w600,
+            height: 1.1,
           ),
         ),
-        const SizedBox(height: 3),
         Text(
           label,
-          style: text.bodySmall?.copyWith(
+          style: TextStyle(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
+            fontSize: 11,
           ),
         ),
       ],
@@ -389,56 +483,20 @@ class _CountTile extends StatelessWidget {
   }
 }
 
-class _PrimaryCheckinButton extends StatelessWidget {
-  const _PrimaryCheckinButton({required this.controller});
+Color _mint(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFF7BE0B3)
+        : const Color(0xFF1B7F4B);
 
-  final HomeController controller;
+Color _amber(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFFF5C06B)
+        : const Color(0xFF8A5A00);
 
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 56,
-      child: FilledButton.icon(
-        onPressed: controller.running ? null : () => controller.checkinAll(),
-        icon: controller.running
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.play_arrow_rounded),
-        label: Text(controller.running ? '正在签到…' : '一键签到'),
-        style: FilledButton.styleFrom(
-          textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RunHint extends StatelessWidget {
-  const _RunHint({required this.controller});
-
-  final HomeController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme scheme = Theme.of(context).colorScheme;
-    final String? error = controller.lastError;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Text(
-        error ?? '签到结果以官方记录为准，本机只保存状态。',
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: error == null ? scheme.onSurfaceVariant : scheme.error,
-            ),
-      ),
-    );
-  }
-}
+Color _rose(BuildContext context) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFFF28B9B)
+        : const Color(0xFFB42318);
 
 class _DailyPlanCard extends StatelessWidget {
   const _DailyPlanCard({required this.controller});
@@ -447,42 +505,38 @@ class _DailyPlanCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme scheme = Theme.of(context).colorScheme;
 
     return GlassCard(
       strength: controller.glassStrength,
       child: Row(
         children: <Widget>[
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: scheme.primary.withOpacity(0.16),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(Icons.schedule_rounded, color: scheme.primary),
-          ),
-          const SizedBox(width: 12),
+          Icon(Icons.schedule_rounded, size: 21, color: scheme.primary),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
                   '每日计划',
-                  style:
-                      text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   '自动签到尚未启用，目前可手动签到',
-                  style: text.bodyMedium?.copyWith(
+                  style: TextStyle(
                     color: scheme.onSurfaceVariant,
+                    fontSize: 12,
                   ),
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 10),
           GlassChip(
             text: '${controller.accounts.length} 个账号',
             strength: controller.glassStrength,
@@ -493,56 +547,83 @@ class _DailyPlanCard extends StatelessWidget {
   }
 }
 
-class _TodayQuickList extends StatelessWidget {
-  const _TodayQuickList({required this.controller});
+class _ShortcutRow extends StatelessWidget {
+  const _ShortcutRow({
+    required this.accounts,
+    required this.records,
+    required this.onNavigate,
+  });
 
-  final HomeController controller;
+  final int accounts;
+  final int records;
+  final ValueChanged<int>? onNavigate;
 
   @override
   Widget build(BuildContext context) {
-    final TextTheme text = Theme.of(context).textTheme;
-    final List<CheckRecord> records = controller.todayRecords;
-    final List<Widget> rows = <Widget>[];
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: _ShortcutCard(
+            icon: Icons.link_rounded,
+            title: '管理绑定',
+            subtitle: '$accounts 条账号绑定',
+            onTap: onNavigate == null ? null : () => onNavigate!(1),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _ShortcutCard(
+            icon: Icons.history_rounded,
+            title: '执行记录',
+            subtitle: '今天 $records 项任务',
+            onTap: onNavigate == null ? null : () => onNavigate!(2),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
-    for (int i = 0; i < records.length && i < 6; i++) {
-      if (i > 0) rows.add(const Divider(height: 1, thickness: 0.5));
-      rows.add(_RecordRow(record: records[i]));
-    }
+class _ShortcutCard extends StatelessWidget {
+  const _ShortcutCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.onTap,
+  });
 
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return GlassCard(
-      strength: controller.glassStrength,
+      padding: const EdgeInsets.all(15),
+      onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Text(
-                '今日记录',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              const Spacer(),
-              if (records.length > 6)
-                Text(
-                  '共 ${records.length} 条',
-                  style: text.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-            ],
+          Icon(icon, size: 23, color: scheme.primary),
+          const SizedBox(height: 13),
+          Text(
+            title,
+            style: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
           ),
-          const SizedBox(height: 8),
-          if (records.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                '今天还没有签到记录，点上方按钮开始检查。',
-                style: text.bodyMedium?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            )
-          else
-            ...rows,
+          const SizedBox(height: 4),
+          Text(
+            subtitle,
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 11,
+            ),
+          ),
         ],
       ),
     );
@@ -609,11 +690,13 @@ class AccountsScreen extends StatelessWidget {
     required this.controller,
     required this.onAddLogin,
     this.dockInset = 0,
+    this.onAppearance,
   });
 
   final HomeController controller;
   final VoidCallback onAddLogin;
   final double dockInset;
+  final VoidCallback? onAppearance;
 
   @override
   Widget build(BuildContext context) {
@@ -624,9 +707,17 @@ class AccountsScreen extends StatelessWidget {
         return Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(
-            title: const Text('账号'),
+            title: const Text('游戏绑定'),
             backgroundColor: Colors.transparent,
             elevation: 0,
+            actions: <Widget>[
+              if (onAppearance != null)
+                IconButton(
+                  onPressed: onAppearance,
+                  tooltip: '外观主题',
+                  icon: const Icon(Icons.palette_outlined),
+                ),
+            ],
           ),
           floatingActionButton: Padding(
             padding: EdgeInsets.only(bottom: dockInset),
@@ -805,11 +896,16 @@ class _AccountCard extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class RecordsScreen extends StatelessWidget {
-  const RecordsScreen(
-      {super.key, required this.controller, this.dockInset = 0});
+  const RecordsScreen({
+    super.key,
+    required this.controller,
+    this.dockInset = 0,
+    this.onAppearance,
+  });
 
   final HomeController controller;
   final double dockInset;
+  final VoidCallback? onAppearance;
 
   @override
   Widget build(BuildContext context) {
@@ -820,12 +916,20 @@ class RecordsScreen extends StatelessWidget {
         return Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(
-            title: const Text('记录'),
+            title: const Text('签到记录'),
             backgroundColor: Colors.transparent,
             elevation: 0,
+            actions: <Widget>[
+              if (onAppearance != null)
+                IconButton(
+                  onPressed: onAppearance,
+                  tooltip: '外观主题',
+                  icon: const Icon(Icons.palette_outlined),
+                ),
+            ],
           ),
           body: ListView(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 32 + dockInset),
+            padding: EdgeInsets.fromLTRB(18, 8, 18, 32 + dockInset),
             children: <Widget>[
               _TodaySummary(controller: controller),
               const SizedBox(height: 12),

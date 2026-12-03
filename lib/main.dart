@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
+import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -258,12 +258,6 @@ class _HoshioriAppState extends State<HoshioriApp> {
 // Root shell: three tabs + floating dock + appearance dialog
 // ---------------------------------------------------------------------------
 
-const List<GlassDockItem> _dockItems = <GlassDockItem>[
-  GlassDockItem(icon: Icons.home_rounded, label: '首页'),
-  GlassDockItem(icon: Icons.people_alt_rounded, label: '账号'),
-  GlassDockItem(icon: Icons.fact_check_rounded, label: '记录'),
-];
-
 class _RootShell extends StatefulWidget {
   const _RootShell({
     required this.controller,
@@ -287,59 +281,51 @@ class _RootShellState extends State<_RootShell> {
 
   @override
   Widget build(BuildContext context) {
-    final double bottom = MediaQuery.paddingOf(context).bottom;
-    final double scaledLabel = MediaQuery.textScalerOf(context).scale(12);
-    final double dockInset = bottom + 104 + max(0.0, scaledLabel - 12);
+    final ColorScheme scheme = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: GlassBackground(
         pureBlack: widget.appearance.pureBlack,
-        child: Stack(
-          fit: StackFit.expand,
+        child: IndexedStack(
+          index: _index,
           children: <Widget>[
-            IndexedStack(
-              index: _index,
-              children: <Widget>[
-                HomeScreen(controller: widget.controller, dockInset: dockInset),
-                AccountsScreen(
-                  controller: widget.controller,
-                  onAddLogin: _openPlatformPicker,
-                  dockInset: dockInset,
-                ),
-                RecordsScreen(
-                    controller: widget.controller, dockInset: dockInset),
-              ],
+            HomeScreen(
+              controller: widget.controller,
+              onAppearance: _openSettings,
+              onNavigate: (int index) => setState(() => _index = index),
             ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: GlassDock(
-                        items: _dockItems,
-                        currentIndex: _index,
-                        strength: widget.appearance.glassStrength,
-                        onTap: (int index) => setState(() => _index = index),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(right: 16),
-                      child: IconButton.filledTonal(
-                        onPressed: _loginBusy ? null : _openSettings,
-                        tooltip: '外观设置',
-                        icon: const Icon(Icons.tune_rounded),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            AccountsScreen(
+              controller: widget.controller,
+              onAddLogin: _openPlatformPicker,
+              onAppearance: _openSettings,
+            ),
+            RecordsScreen(
+              controller: widget.controller,
+              onAppearance: _openSettings,
             ),
           ],
         ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (int index) => setState(() => _index = index),
+        backgroundColor: scheme.surface,
+        elevation: 0,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        destinations: const <NavigationDestination>[
+          NavigationDestination(
+            icon: Icon(Icons.home_rounded),
+            label: '首页',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.link_rounded),
+            label: '绑定',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_rounded),
+            label: '记录',
+          ),
+        ],
       ),
     );
   }
@@ -565,7 +551,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 ],
               ),
               const SizedBox(height: 16),
-              const _SectionLabel('玻璃强度'),
+              const _SectionLabel('卡片材质'),
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
