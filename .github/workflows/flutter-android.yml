@@ -1,0 +1,47 @@
+name: Flutter Android Debug
+
+'on':
+  push:
+    branches: [flutter-refactor]
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-33' 'platforms;android-34' 'build-tools;33.0.1' 'build-tools;34.0.0'
+      - name: Install Flutter 3.24.5
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/flutter_linux_3.24.5-stable.tar.xz"
+          curl --fail --location --silent --show-error --retry 3 \
+            'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.24.5-stable.tar.xz' \
+            --output "$archive"
+          echo "a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae  $archive" | sha256sum --check -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Resolve dependencies
+        run: |
+          flutter --version
+          flutter pub get --enforce-lockfile
+      - name: Analyze
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+      - name: Test
+        run: flutter test --no-pub
+      - name: Build debug APK
+        run: flutter build apk --debug --no-pub
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hoshiori-flutter-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error

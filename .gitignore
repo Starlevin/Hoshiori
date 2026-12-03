@@ -1,32 +1,43 @@
-# Publish only the reviewed Android source snapshot and public documentation.
-/*
-!/.gitignore
-!/README.md
-!/LICENSE
-!/THIRD_PARTY_NOTICES.md
-!/android/
-!/docs/
-!/.github/
-/docs/*
-!/docs/HANDOVER_0.6.0.md
-!/docs/frontend-flclash-20261102.md
-/android/.gradle/
-/android/.kotlin/
-/android/build/
-/android/.idea/
-/android/local.properties
-/android/apk.sha256
-/android/scripts/
-/android/app/build/
-/android/app/src/**/build/
-**/.env
-**/*.db
-**/*.db-shm
-**/*.db-wal
-**/*.jks
-**/*.keystore
-**/*.apk
-**/*.pem
-**/*.key
-**/*.p12
-**/__pycache__/
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
