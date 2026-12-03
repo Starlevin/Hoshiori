@@ -1,6 +1,6 @@
 # Hoshiori 星栞 · Flutter 重构
 
-这是 Android 应用 Hoshiori 的 Flutter 版本。原生 Kotlin 版本保留在 `main`。本分支包名 `com.glasssign.app`，版本 `0.6.0+9`。
+这是 Android 应用 Hoshiori 的 Flutter 版本。原生 Kotlin 版本保留在 `main`。本分支包名 `com.glasssign.app`，版本 `0.9.2+24`。
 
 ## 本地构建
 

@@ -42,6 +42,15 @@ jobs:
         run: flutter test --no-pub
       - name: Build debug APK
         run: flutter build apk --debug --no-pub
+      - name: Verify APK version and debug signature
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/hoshiori-apk-badging.txt"
+          grep -F "package: name='com.glasssign.app' versionCode='${version##*+}' versionName='${version%+*}'" "$RUNNER_TEMP/hoshiori-apk-badging.txt"
+          "$tools/apksigner" verify --verbose "$apk"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -53,7 +62,7 @@ jobs:
     if: >-
       github.repository == 'Starlevin/Hoshiori' &&
       github.ref == 'refs/heads/flutter-refactor' &&
-      github.event.head_commit.message == 'Publish Hoshiori Flutter 0.6.0 debug prerelease'
+      github.event.head_commit.message == 'Publish Hoshiori Flutter 0.9.2 debug prerelease'
     needs: build-debug
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -70,16 +79,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag=v0.6.0-flutter-debug
-          asset=release-apk/Hoshiori-Flutter-0.6.0-debug.apk
+          tag=v0.9.2-flutter-debug
+          asset=release-apk/Hoshiori-Flutter-0.9.2-debug.apk
           mv release-apk/app-debug.apk "$asset"
           test -s "$asset"
           digest=$(sha256sum "$asset" | cut -d ' ' -f 1)
-          printf '%s\n\n%s\n\n%s\n' 'Flutter 3.24.5 debug build for Hoshiori 0.6.0+9 (`com.glasssign.app`).' 'For testing only. Uses a debug signing key and does not replace the existing Kotlin stable release.' "SHA-256: $digest" > release-notes.md
+          printf '%s\n\n%s\n\n%s\n' 'Flutter 3.24.5 debug build for Hoshiori 0.9.2+24 (`com.glasssign.app`).' 'For testing only. Uses a debug signing key and does not replace the existing Kotlin stable release.' "SHA-256: $digest" > release-notes.md
           gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title 'Hoshiori Flutter 0.6.0 Debug' \
+            --target "$GITHUB_SHA" --title 'Hoshiori Flutter 0.9.2 Debug' \
             --draft --prerelease --latest=false --notes-file release-notes.md
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq '.assets[] | select(.name == "Hoshiori-Flutter-0.6.0-debug.apk" and .size > 0) | .name' \
-            | grep -Fx 'Hoshiori-Flutter-0.6.0-debug.apk'
+            --jq '.assets[] | select(.name == "Hoshiori-Flutter-0.9.2-debug.apk" and .size > 0) | .name' \
+            | grep -Fx 'Hoshiori-Flutter-0.9.2-debug.apk'
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
