@@ -45,9 +45,7 @@ class SignScheduler {
       _dailyTaskName,
       frequency: const Duration(hours: 24),
       initialDelay: _delayUntilNext(hour, minute),
-      constraints: Constraints(
-        networkType: NetworkType.connected,
-      ),
+      constraints: Constraints(networkType: NetworkType.connected),
       backoffPolicy: BackoffPolicy.exponential,
       backoffPolicyDelay: _backoffDelay,
       inputData: <String, dynamic>{
@@ -82,11 +80,15 @@ class SignScheduler {
 /// automatically re-sent).
 @pragma('vm:entry-point')
 void callbackDispatcher() {
-  Workmanager()
-      .executeTask((String task, Map<String, dynamic>? inputData) async {
+  Workmanager().executeTask((
+    String task,
+    Map<String, dynamic>? inputData,
+  ) async {
     try {
-      final LocalSignEngine engine =
-          LocalSignEngine(SignRepository(), SecureStore());
+      final LocalSignEngine engine = LocalSignEngine(
+        SignRepository(),
+        SecureStore(),
+      );
       await engine.run().timeout(SignScheduler._runTimeout);
       return true;
     } on TimeoutException {

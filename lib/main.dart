@@ -107,8 +107,10 @@ class AppearanceState {
       );
       final String rawStyle = prefs.getString(_kColorStyle) ?? '';
       final String style = colorStyles.contains(rawStyle) ? rawStyle : 'vivid';
-      final double scale = (prefs.getDouble(_kTextScale) ?? 1.0)
-          .clamp(minTextScale, maxTextScale);
+      final double scale = (prefs.getDouble(_kTextScale) ?? 1.0).clamp(
+        minTextScale,
+        maxTextScale,
+      );
       return AppearanceState(
         themeMode: mode,
         pureBlack: prefs.getBool(_kPureBlack) ?? false,
@@ -281,9 +283,30 @@ class _RootShellState extends State<_RootShell> {
 
   @override
   Widget build(BuildContext context) {
-    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final bool pureBlackActive =
+        widget.appearance.pureBlack && theme.brightness == Brightness.dark;
+    final bool enhanced =
+        widget.appearance.glassStrength == GlassStrength.ultra;
+    // Refraction only in the enhanced level, never over pure black, never under
+    // high contrast, and only where Impeller can run the shader. Otherwise the
+    // bar stays exactly as before.
+    final bool glassNav =
+        enhanced &&
+        useLiquidGlassNavigation(
+          strength: widget.appearance.glassStrength,
+          pureBlackActive: pureBlackActive,
+          highContrast: MediaQuery.highContrastOf(context),
+        );
+    // Only an actually painted glass bar lets the content run underneath; then
+    // the scroll views reserve the bar height so their last row stays reachable.
+    final double dockInset = glassNav
+        ? liquidGlassNavigationHeight + MediaQuery.paddingOf(context).bottom
+        : 0;
     return Scaffold(
       backgroundColor: Colors.transparent,
+      extendBody: glassNav,
       body: GlassBackground(
         pureBlack: widget.appearance.pureBlack,
         child: IndexedStack(
@@ -293,40 +316,66 @@ class _RootShellState extends State<_RootShell> {
               controller: widget.controller,
               onAppearance: _openSettings,
               onNavigate: (int index) => setState(() => _index = index),
+              dockInset: dockInset,
             ),
             AccountsScreen(
               controller: widget.controller,
               onAddLogin: _openPlatformPicker,
               onAppearance: _openSettings,
+              dockInset: dockInset,
             ),
             RecordsScreen(
               controller: widget.controller,
               onAppearance: _openSettings,
+              dockInset: dockInset,
             ),
           ],
         ),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (int index) => setState(() => _index = index),
-        backgroundColor: scheme.surface,
-        elevation: 0,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        destinations: const <NavigationDestination>[
-          NavigationDestination(
-            icon: Icon(Icons.home_rounded),
-            label: '首页',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.link_rounded),
-            label: '绑定',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.history_rounded),
-            label: '记录',
-          ),
-        ],
-      ),
+      bottomNavigationBar: enhanced
+          ? LiquidGlassNavigationBar(
+              glass: glassNav,
+              dark: theme.brightness == Brightness.dark,
+              selectedIndex: _index,
+              onDestinationSelected: (int index) =>
+                  setState(() => _index = index),
+              destinations: const <NavigationDestination>[
+                NavigationDestination(
+                  icon: Icon(Icons.home_rounded),
+                  label: '首页',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.link_rounded),
+                  label: '绑定',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.history_rounded),
+                  label: '记录',
+                ),
+              ],
+            )
+          : NavigationBar(
+              selectedIndex: _index,
+              onDestinationSelected: (int index) =>
+                  setState(() => _index = index),
+              backgroundColor: scheme.surface,
+              elevation: 0,
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: const <NavigationDestination>[
+                NavigationDestination(
+                  icon: Icon(Icons.home_rounded),
+                  label: '首页',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.link_rounded),
+                  label: '绑定',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.history_rounded),
+                  label: '记录',
+                ),
+              ],
+            ),
     );
   }
 
@@ -388,13 +437,14 @@ class _RootShellState extends State<_RootShell> {
   }
 
   Future<void> _openLogin(LoginPlatform platform) async {
-    final Map<String, dynamic>? credentials =
-        await Navigator.of(context).push<Map<String, dynamic>>(
-      MaterialPageRoute<Map<String, dynamic>>(
-        fullscreenDialog: true,
-        builder: (BuildContext routeContext) => LoginPage(platform: platform),
-      ),
-    );
+    final Map<String, dynamic>? credentials = await Navigator.of(context)
+        .push<Map<String, dynamic>>(
+          MaterialPageRoute<Map<String, dynamic>>(
+            fullscreenDialog: true,
+            builder: (BuildContext routeContext) =>
+                LoginPage(platform: platform),
+          ),
+        );
     if (credentials == null || !mounted) return;
     await _persistSession(platform, credentials);
   }
@@ -407,8 +457,9 @@ class _RootShellState extends State<_RootShell> {
     final int existing = widget.controller.accounts
         .where((dynamic account) => account.provider == platform.id)
         .length;
-    final String nickname =
-        existing == 0 ? platform.title : '${platform.title} ${existing + 1}';
+    final String nickname = existing == 0
+        ? platform.title
+        : '${platform.title} ${existing + 1}';
     try {
       await LocalSignEngine.addAccount(
         widget.repository,
@@ -429,9 +480,8 @@ class _RootShellState extends State<_RootShell> {
   }
 
   void _snack(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 }
 
@@ -577,6 +627,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                   },
                 ),
               ),
+              const SizedBox(height: 8),
+              Text(
+                '增强档会加深卡片染色；底栏仅在增强档、非纯黑、非高对比，且设备支持 Impeller 着色器时使用液态折射，否则保持实底。',
+                style: text.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
               const SizedBox(height: 16),
               Row(
                 children: <Widget>[
@@ -597,12 +655,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 label: '${(_state.textScale * 100).round()}%',
                 value: _state.textScale,
                 onChanged: (double value) {
-                  _apply(_state.copyWith(
-                    textScale: value.clamp(
-                      AppearanceState.minTextScale,
-                      AppearanceState.maxTextScale,
+                  _apply(
+                    _state.copyWith(
+                      textScale: value.clamp(
+                        AppearanceState.minTextScale,
+                        AppearanceState.maxTextScale,
+                      ),
                     ),
-                  ));
+                  );
                 },
               ),
             ],
@@ -645,9 +705,8 @@ class _SectionLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     return Text(
       text,
-      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(fontWeight: FontWeight.w600),
     );
   }
 }
@@ -737,8 +796,9 @@ class _LoginPageState extends State<LoginPage> {
                       ? Icons.lock_outline_rounded
                       : Icons.error_outline_rounded,
                   size: 16,
-                  color:
-                      _error == null ? scheme.onSurfaceVariant : scheme.error,
+                  color: _error == null
+                      ? scheme.onSurfaceVariant
+                      : scheme.error,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -776,16 +836,17 @@ class _LoginPageState extends State<LoginPage> {
                 _webView = controller;
                 _harvest(manual: false);
               },
-              shouldOverrideUrlLoading: (
-                InAppWebViewController controller,
-                NavigationAction action,
-              ) async {
-                final String? url = action.request.url?.toString();
-                if (url != null && url.startsWith('http://')) {
-                  return NavigationActionPolicy.CANCEL;
-                }
-                return NavigationActionPolicy.ALLOW;
-              },
+              shouldOverrideUrlLoading:
+                  (
+                    InAppWebViewController controller,
+                    NavigationAction action,
+                  ) async {
+                    final String? url = action.request.url?.toString();
+                    if (url != null && url.startsWith('http://')) {
+                      return NavigationActionPolicy.CANCEL;
+                    }
+                    return NavigationActionPolicy.ALLOW;
+                  },
             ),
           ),
         ],
@@ -806,8 +867,12 @@ class _LoginPageState extends State<LoginPage> {
       final Map<String, String> jar = await _readCookies();
       final Map<String, String> storage = await _readStorage(controller);
       final String deviceId = await _deviceId();
-      final HarvestResult result =
-          SessionHarvest.build(_platform.id, jar, storage, deviceId);
+      final HarvestResult result = SessionHarvest.build(
+        _platform.id,
+        jar,
+        storage,
+        deviceId,
+      );
 
       if (!mounted) return;
       if (result is HarvestReady) {
@@ -870,9 +935,10 @@ class _LoginPageState extends State<LoginPage> {
       final String? saved = prefs.getString('web_login_device_id');
       if (saved != null && saved.isNotEmpty) return saved;
       final Random random = Random.secure();
-      final String id = List<int>.generate(16, (_) => random.nextInt(16))
-          .map((int value) => value.toRadixString(16))
-          .join();
+      final String id = List<int>.generate(
+        16,
+        (_) => random.nextInt(16),
+      ).map((int value) => value.toRadixString(16)).join();
       await prefs.setString('web_login_device_id', id);
       return id;
     } catch (_) {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:liquiglass/liquiglass.dart' as liquiglass;
 
 /// The three levels of the original Android build. They change the tint and
 /// border of a surface only; they never add a backdrop blur.
@@ -139,10 +140,12 @@ class PrimaryGlassButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final bool active = enabled || loading;
-    final Color background =
-        active ? scheme.primary : scheme.surfaceContainerHighest;
-    final Color foreground =
-        active ? scheme.onPrimary : scheme.onSurfaceVariant;
+    final Color background = active
+        ? scheme.primary
+        : scheme.surfaceContainerHighest;
+    final Color foreground = active
+        ? scheme.onPrimary
+        : scheme.onSurfaceVariant;
 
     return Material(
       color: background,
@@ -220,14 +223,105 @@ class GlassBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool useBlack = pureBlack && theme.brightness == Brightness.dark;
-    final Color background =
-        useBlack ? Colors.black : theme.scaffoldBackgroundColor;
+    final Color background = useBlack
+        ? Colors.black
+        : theme.scaffoldBackgroundColor;
 
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
         ColoredBox(color: background),
         child,
+      ],
+    );
+  }
+}
+
+/// Height of the Material navigation bar itself, before the bottom safe area.
+/// The shell uses it to reserve the matching scroll inset while the bar floats
+/// over the content.
+const double liquidGlassNavigationHeight = 80;
+
+/// Whether the bottom navigation may paint a live refraction surface.
+///
+/// Refraction is reserved for the enhanced level: it needs a non-black
+/// backdrop to refract, must stay a solid readable bar under high contrast, and
+/// only Impeller on Android/iOS can run the shader. Everything else keeps the
+/// plain, calibrated bar. [shaderSupported] is injectable for tests; production
+/// callers leave it null.
+bool useLiquidGlassNavigation({
+  required GlassStrength strength,
+  required bool pureBlackActive,
+  required bool highContrast,
+  bool? shaderSupported,
+}) {
+  if (strength != GlassStrength.ultra) {
+    return false;
+  }
+  if (pureBlackActive) {
+    return false;
+  }
+  if (highContrast) {
+    return false;
+  }
+  return shaderSupported ?? liquiglass.LiquidGlass.isSupported;
+}
+
+/// The bottom navigation bar with an optional liquid-glass backdrop.
+///
+/// The [NavigationBar] stays a real [NavigationBar] in both modes, so position,
+/// labels, hit targets, indicator and safe area are unchanged. With [glass] the
+/// bar paints transparent over a [liquiglass.GlassSurface] that refracts the
+/// scrolling content behind it; without it the bar is the same solid surface
+/// the app has always used. The caller decides when [glass] is allowed via
+/// [useLiquidGlassNavigation].
+class LiquidGlassNavigationBar extends StatelessWidget {
+  const LiquidGlassNavigationBar({
+    super.key,
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+    required this.destinations,
+    this.glass = false,
+    this.dark = false,
+    this.tint,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onDestinationSelected;
+  final List<NavigationDestination> destinations;
+  final bool glass;
+  final bool dark;
+  final Color? tint;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final NavigationBar bar = NavigationBar(
+      selectedIndex: selectedIndex,
+      onDestinationSelected: onDestinationSelected,
+      backgroundColor: glass ? Colors.transparent : scheme.surface,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      destinations: destinations,
+    );
+
+    if (!glass) {
+      return bar;
+    }
+
+    return Stack(
+      fit: StackFit.passthrough,
+      children: <Widget>[
+        Positioned.fill(
+          child: liquiglass.GlassSurface(
+            radius: 0,
+            dark: dark,
+            tint: tint,
+            tintAmount: 58,
+          ),
+        ),
+        bar,
       ],
     );
   }
