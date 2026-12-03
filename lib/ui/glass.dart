@@ -310,19 +310,12 @@ class LiquidGlassNavigationBar extends StatelessWidget {
       return bar;
     }
 
-    return Stack(
-      fit: StackFit.passthrough,
-      children: <Widget>[
-        Positioned.fill(
-          child: liquiglass.GlassSurface(
-            radius: 0,
-            dark: dark,
-            tint: tint,
-            tintAmount: 58,
-          ),
-        ),
-        bar,
-      ],
+    return liquiglass.GlassSurface(
+      radius: 14,
+      dark: dark,
+      tint: tint,
+      tintAmount: 58,
+      child: bar,
     );
   }
 }
