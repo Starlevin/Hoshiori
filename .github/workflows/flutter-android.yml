@@ -1,0 +1,94 @@
+name: Flutter Android Debug
+
+'on':
+  push:
+    branches: [flutter-refactor]
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-33 platforms;android-34 build-tools;33.0.1 build-tools;34.0.0
+          log-accepted-android-sdk-licenses: false
+      - name: Install Flutter 3.24.5
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/flutter_linux_3.24.5-stable.tar.xz"
+          curl --fail --location --silent --show-error --retry 3 \
+            'https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.24.5-stable.tar.xz' \
+            --output "$archive"
+          echo "a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae  $archive" | sha256sum --check -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Resolve dependencies
+        run: |
+          flutter --version
+          flutter pub get --enforce-lockfile
+      - name: Analyze
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+      - name: Test
+        run: flutter test --no-pub
+      - name: Build debug APK
+        run: flutter build apk --debug --no-pub
+      - name: Verify APK version and debug signature
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/hoshiori-apk-badging.txt"
+          grep -F "package: name='com.glasssign.app' versionCode='${version##*+}' versionName='${version%+*}'" "$RUNNER_TEMP/hoshiori-apk-badging.txt"
+          "$tools/apksigner" verify --verbose "$apk"
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hoshiori-flutter-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+
+  publish-debug-prerelease:
+    if: >-
+      github.repository == 'Starlevin/Hoshiori' &&
+      github.ref == 'refs/heads/flutter-refactor' &&
+      github.event.head_commit.message == 'Publish Hoshiori Flutter 0.9.2 debug prerelease'
+    needs: build-debug
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hoshiori-flutter-debug-apk
+          path: release-apk
+      - name: Publish Flutter debug prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.9.2-flutter-debug
+          asset=release-apk/Hoshiori-Flutter-0.9.2-debug.apk
+          mv release-apk/app-debug.apk "$asset"
+          test -s "$asset"
+          digest=$(sha256sum "$asset" | cut -d ' ' -f 1)
+          printf '%s\n\n%s\n\n%s\n' 'Flutter 3.24.5 debug build for Hoshiori 0.9.2+24 (`com.glasssign.app`).' 'For testing only. Uses a debug signing key and does not replace the existing Kotlin stable release.' "SHA-256: $digest" > release-notes.md
+          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title 'Hoshiori Flutter 0.9.2 Debug' \
+            --draft --prerelease --latest=false --notes-file release-notes.md
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | select(.name == "Hoshiori-Flutter-0.9.2-debug.apk" and .size > 0) | .name' \
+            | grep -Fx 'Hoshiori-Flutter-0.9.2-debug.apk'
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
