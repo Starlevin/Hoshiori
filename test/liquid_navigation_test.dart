@@ -19,7 +19,8 @@ void main() {
       shaderSupported: gpu,
     );
     expect(enabled(GlassStrength.ultra), isTrue);
-    expect(enabled(GlassStrength.standard), isFalse);
+    expect(enabled(GlassStrength.standard), isTrue);
+    expect(enabled(GlassStrength.standard, gpu: false), isFalse);
     expect(enabled(GlassStrength.none), isFalse);
     expect(enabled(GlassStrength.ultra, black: true), isFalse);
     expect(enabled(GlassStrength.ultra, contrast: true), isFalse);

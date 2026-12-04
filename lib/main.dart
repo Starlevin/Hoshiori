@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show SemanticsRole;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -257,7 +258,7 @@ class _HoshioriAppState extends State<HoshioriApp> {
 }
 
 // ---------------------------------------------------------------------------
-// Root shell: three tabs + floating dock + appearance dialog
+// Root shell: three tabs + fixed navigation + appearance dialog
 // ---------------------------------------------------------------------------
 
 class _RootShell extends StatefulWidget {
@@ -284,21 +285,13 @@ class _RootShellState extends State<_RootShell> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final ColorScheme scheme = theme.colorScheme;
     final bool pureBlackActive =
         widget.appearance.pureBlack && theme.brightness == Brightness.dark;
-    final bool enhanced =
-        widget.appearance.glassStrength == GlassStrength.ultra;
-    // Refraction only in the enhanced level, never over pure black, never under
-    // high contrast, and only where Impeller can run the shader. Otherwise the
-    // bar stays exactly as before.
-    final bool glassNav =
-        enhanced &&
-        useLiquidGlassNavigation(
-          strength: widget.appearance.glassStrength,
-          pureBlackActive: pureBlackActive,
-          highContrast: MediaQuery.highContrastOf(context),
-        );
+    final bool glassNav = useLiquidGlassNavigation(
+      strength: widget.appearance.glassStrength,
+      pureBlackActive: pureBlackActive,
+      highContrast: MediaQuery.highContrastOf(context),
+    );
     // Only an actually painted glass bar lets the content run underneath; then
     // the scroll views reserve the bar height so their last row stays reachable.
     final double dockInset = glassNav
@@ -332,50 +325,17 @@ class _RootShellState extends State<_RootShell> {
           ],
         ),
       ),
-      bottomNavigationBar: enhanced
-          ? LiquidGlassNavigationBar(
-              glass: glassNav,
-              dark: theme.brightness == Brightness.dark,
-              selectedIndex: _index,
-              onDestinationSelected: (int index) =>
-                  setState(() => _index = index),
-              destinations: const <NavigationDestination>[
-                NavigationDestination(
-                  icon: Icon(Icons.home_rounded),
-                  label: '首页',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.link_rounded),
-                  label: '绑定',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.history_rounded),
-                  label: '记录',
-                ),
-              ],
-            )
-          : NavigationBar(
-              selectedIndex: _index,
-              onDestinationSelected: (int index) =>
-                  setState(() => _index = index),
-              backgroundColor: scheme.surface,
-              elevation: 0,
-              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-              destinations: const <NavigationDestination>[
-                NavigationDestination(
-                  icon: Icon(Icons.home_rounded),
-                  label: '首页',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.link_rounded),
-                  label: '绑定',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.history_rounded),
-                  label: '记录',
-                ),
-              ],
-            ),
+      bottomNavigationBar: LiquidGlassNavigationBar(
+        glass: glassNav,
+        strength: widget.appearance.glassStrength,
+        selectedIndex: _index,
+        onDestinationSelected: (int index) => setState(() => _index = index),
+        destinations: const <NavigationDestination>[
+          NavigationDestination(icon: Icon(Icons.home_rounded), label: '首页'),
+          NavigationDestination(icon: Icon(Icons.link_rounded), label: '绑定'),
+          NavigationDestination(icon: Icon(Icons.history_rounded), label: '记录'),
+        ],
+      ),
     );
   }
 
@@ -522,163 +482,214 @@ class _SettingsDialogState extends State<_SettingsDialog> {
     final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme scheme = Theme.of(context).colorScheme;
 
-    return AlertDialog(
-      title: const Text('外观设置'),
-      content: SizedBox(
-        width: 320,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const _SectionLabel('深浅色'),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<AppThemeMode>(
-                  showSelectedIcon: false,
-                  segments: const <ButtonSegment<AppThemeMode>>[
-                    ButtonSegment<AppThemeMode>(
-                      value: AppThemeMode.system,
-                      label: Text('系统'),
-                    ),
-                    ButtonSegment<AppThemeMode>(
-                      value: AppThemeMode.light,
-                      label: Text('浅色'),
-                    ),
-                    ButtonSegment<AppThemeMode>(
-                      value: AppThemeMode.dark,
-                      label: Text('深色'),
-                    ),
-                  ],
-                  selected: <AppThemeMode>{_state.themeMode},
-                  onSelectionChanged: (Set<AppThemeMode> selection) {
-                    _apply(_state.copyWith(themeMode: selection.first));
-                  },
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('纯黑背景'),
-                subtitle: const Text('仅深色模式生效'),
-                value: _state.pureBlack,
-                onChanged: (bool value) {
-                  _apply(_state.copyWith(pureBlack: value));
-                },
-              ),
-              const Divider(height: 20),
-              const _SectionLabel('主题色'),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: <Widget>[
-                  for (final int value in _seedPresets)
-                    _SeedDot(
-                      value: value,
-                      selected: _state.seedColor == value,
-                      onTap: () => _apply(_state.copyWith(seedColor: value)),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const _SectionLabel('色彩风格'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  for (final String style in AppearanceState.colorStyles)
-                    ChoiceChip(
-                      label: Text(_styleLabel(style)),
-                      selected: _state.colorStyle == style,
-                      onSelected: (bool selected) {
-                        if (selected) {
-                          _apply(_state.copyWith(colorStyle: style));
-                        }
-                      },
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const _SectionLabel('卡片材质'),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<GlassStrength>(
-                  showSelectedIcon: false,
-                  segments: const <ButtonSegment<GlassStrength>>[
-                    ButtonSegment<GlassStrength>(
-                      value: GlassStrength.none,
-                      label: Text('简洁'),
-                    ),
-                    ButtonSegment<GlassStrength>(
-                      value: GlassStrength.standard,
-                      label: Text('标准'),
-                    ),
-                    ButtonSegment<GlassStrength>(
-                      value: GlassStrength.ultra,
-                      label: Text('增强'),
-                    ),
-                  ],
-                  selected: <GlassStrength>{_state.glassStrength},
-                  onSelectionChanged: (Set<GlassStrength> selection) {
-                    _apply(_state.copyWith(glassStrength: selection.first));
-                  },
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '增强档会加深卡片染色；底栏仅在增强档、非纯黑、非高对比，且设备支持 Impeller 着色器时使用液态折射，否则保持实底。',
-                style: text.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: <Widget>[
-                  const _SectionLabel('文字大小'),
-                  const Spacer(),
-                  Text(
-                    '${(_state.textScale * 100).round()}%',
-                    style: text.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+    final bool glass = useLiquidGlassNavigation(
+      strength: _state.glassStrength,
+      pureBlackActive:
+          _state.pureBlack && Theme.of(context).brightness == Brightness.dark,
+      highContrast: MediaQuery.highContrastOf(context),
+    );
+    final RoundedRectangleBorder shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(28),
+    );
+
+    final Widget content = SizedBox(
+      width: 320,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const _SectionLabel('深浅色'),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<AppThemeMode>(
+                showSelectedIcon: false,
+                segments: const <ButtonSegment<AppThemeMode>>[
+                  ButtonSegment<AppThemeMode>(
+                    value: AppThemeMode.system,
+                    label: Text('系统'),
+                  ),
+                  ButtonSegment<AppThemeMode>(
+                    value: AppThemeMode.light,
+                    label: Text('浅色'),
+                  ),
+                  ButtonSegment<AppThemeMode>(
+                    value: AppThemeMode.dark,
+                    label: Text('深色'),
                   ),
                 ],
-              ),
-              Slider(
-                min: AppearanceState.minTextScale,
-                max: AppearanceState.maxTextScale,
-                divisions: 11,
-                label: '${(_state.textScale * 100).round()}%',
-                value: _state.textScale,
-                onChanged: (double value) {
-                  _apply(
-                    _state.copyWith(
-                      textScale: value.clamp(
-                        AppearanceState.minTextScale,
-                        AppearanceState.maxTextScale,
-                      ),
-                    ),
-                  );
+                selected: <AppThemeMode>{_state.themeMode},
+                onSelectionChanged: (Set<AppThemeMode> selection) {
+                  _apply(_state.copyWith(themeMode: selection.first));
                 },
+              ),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('纯黑背景'),
+              subtitle: const Text('仅深色模式生效'),
+              value: _state.pureBlack,
+              onChanged: (bool value) {
+                _apply(_state.copyWith(pureBlack: value));
+              },
+            ),
+            const Divider(height: 20),
+            const _SectionLabel('主题色'),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: <Widget>[
+                for (final int value in _seedPresets)
+                  _SeedDot(
+                    value: value,
+                    selected: _state.seedColor == value,
+                    onTap: () => _apply(_state.copyWith(seedColor: value)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const _SectionLabel('色彩风格'),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final String style in AppearanceState.colorStyles)
+                  ChoiceChip(
+                    label: Text(_styleLabel(style)),
+                    selected: _state.colorStyle == style,
+                    onSelected: (bool selected) {
+                      if (selected) {
+                        _apply(_state.copyWith(colorStyle: style));
+                      }
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const _SectionLabel('界面材质'),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<GlassStrength>(
+                showSelectedIcon: false,
+                segments: const <ButtonSegment<GlassStrength>>[
+                  ButtonSegment<GlassStrength>(
+                    value: GlassStrength.none,
+                    label: Text('简洁'),
+                  ),
+                  ButtonSegment<GlassStrength>(
+                    value: GlassStrength.standard,
+                    label: Text('标准'),
+                  ),
+                  ButtonSegment<GlassStrength>(
+                    value: GlassStrength.ultra,
+                    label: Text('增强'),
+                  ),
+                ],
+                selected: <GlassStrength>{_state.glassStrength},
+                onSelectionChanged: (Set<GlassStrength> selection) {
+                  _apply(_state.copyWith(glassStrength: selection.first));
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '标准：底栏与设置使用轻量折射。增强：更透，边缘高光更明显。简洁、深色纯黑、高对比或设备不支持时使用实底。',
+              style: text.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: <Widget>[
+                const _SectionLabel('文字大小'),
+                const Spacer(),
+                Text(
+                  '${(_state.textScale * 100).round()}%',
+                  style: text.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              min: AppearanceState.minTextScale,
+              max: AppearanceState.maxTextScale,
+              divisions: 11,
+              label: '${(_state.textScale * 100).round()}%',
+              value: _state.textScale,
+              onChanged: (double value) {
+                _apply(
+                  _state.copyWith(
+                    textScale: value.clamp(
+                      AppearanceState.minTextScale,
+                      AppearanceState.maxTextScale,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    final List<Widget> actions = <Widget>[
+      TextButton(
+        onPressed: () => _apply(const AppearanceState()),
+        child: const Text('恢复默认'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('完成'),
+      ),
+    ];
+    if (!glass) {
+      return AlertDialog(
+        title: const Text('外观设置'),
+        shape: shape,
+        content: content,
+        actions: actions,
+      );
+    }
+    return Dialog(
+      semanticsRole: SemanticsRole.alertDialog,
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      constraints: const BoxConstraints(maxWidth: 376),
+      shape: shape,
+      child: HoshioriLiquidSurface(
+        radius: 28,
+        strength: _state.glassStrength,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                header: true,
+                child: Text('外观设置', style: text.headlineSmall),
+              ),
+              const SizedBox(height: 12),
+              Flexible(child: content),
+              const SizedBox(height: 8),
+              OverflowBar(
+                alignment: MainAxisAlignment.end,
+                spacing: 8,
+                overflowSpacing: 4,
+                children: actions,
               ),
             ],
           ),
         ),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => _apply(const AppearanceState()),
-          child: const Text('恢复默认'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('完成'),
-        ),
-      ],
     );
   }
 }

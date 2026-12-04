@@ -242,9 +242,9 @@ class GlassBackground extends StatelessWidget {
 /// over the content.
 const double liquidGlassNavigationHeight = 80;
 
-/// Whether the bottom navigation may paint a live refraction surface.
+/// Whether an interface layer may paint a live refraction surface.
 ///
-/// Refraction is reserved for the enhanced level: it needs a non-black
+/// Standard and enhanced use live refraction. It needs a non-black
 /// backdrop to refract, must stay a solid readable bar under high contrast, and
 /// only Impeller on Android/iOS can run the shader. Everything else keeps the
 /// plain, calibrated bar. [shaderSupported] is injectable for tests; production
@@ -255,7 +255,7 @@ bool useLiquidGlassNavigation({
   required bool highContrast,
   bool? shaderSupported,
 }) {
-  if (strength != GlassStrength.ultra) {
+  if (strength == GlassStrength.none) {
     return false;
   }
   if (pureBlackActive) {
@@ -284,6 +284,7 @@ class LiquidGlassNavigationBar extends StatelessWidget {
     this.glass = false,
     this.dark = false,
     this.tint,
+    this.strength = GlassStrength.standard,
   });
 
   final int selectedIndex;
@@ -292,6 +293,7 @@ class LiquidGlassNavigationBar extends StatelessWidget {
   final bool glass;
   final bool dark;
   final Color? tint;
+  final GlassStrength strength;
 
   @override
   Widget build(BuildContext context) {
@@ -310,12 +312,62 @@ class LiquidGlassNavigationBar extends StatelessWidget {
       return bar;
     }
 
+    return HoshioriLiquidSurface(
+      radius: 18,
+      strength: strength,
+      tint: tint,
+      child: bar,
+    );
+  }
+}
+
+/// Shared renderer for the layers that actually sit over content. Static list
+/// cards keep their opaque material; a screen does not allocate a shader per row.
+class HoshioriLiquidSurface extends StatelessWidget {
+  const HoshioriLiquidSurface({
+    super.key,
+    required this.child,
+    required this.radius,
+    required this.strength,
+    this.tint,
+  });
+
+  final Widget child;
+  final double radius;
+  final GlassStrength strength;
+  final Color? tint;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool dark = theme.brightness == Brightness.dark;
+    final bool enhanced = strength == GlassStrength.ultra;
+    final BorderRadius border = BorderRadius.circular(radius);
+    final Color glint = Colors.white.withValues(
+      alpha: dark ? (enhanced ? 0.40 : 0.26) : (enhanced ? 0.86 : 0.66),
+    );
     return liquiglass.GlassSurface(
-      radius: 14,
+      radius: radius,
       dark: dark,
       tint: tint,
-      tintAmount: 58,
-      child: bar,
+      // Lower tint leaves more of the moving content visible in enhanced mode.
+      tintAmount: enhanced ? (dark ? 42 : 38) : (dark ? 64 : 59),
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          child,
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: border,
+                  border: Border.all(color: glint, width: 0.75),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
