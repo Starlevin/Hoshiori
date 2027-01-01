@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  build-debug:
+  build-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -34,6 +34,23 @@ jobs:
           echo "4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  $archive" | sha256sum --check -
           tar -xJf "$archive" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Configure release signing (optional secrets)
+        if: ${{ env.HAS_KEYSTORE == 'true' }}
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+          {
+            echo "storeFile=release-keystore.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/key.properties
       - name: Resolve dependencies
         run: |
           flutter --version
@@ -42,20 +59,20 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
       - name: Test
         run: flutter test --no-pub
-      - name: Build debug APK
-        run: flutter build apk --debug --no-pub
-      - name: Verify APK version and debug signature
+      - name: Build release APK
+        run: flutter build apk --release --no-pub
+      - name: Verify APK version and signature
         shell: bash
         run: |
           version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
-          apk=build/app/outputs/flutter-apk/app-debug.apk
+          apk=build/app/outputs/flutter-apk/app-release.apk
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/hoshiori-apk-badging.txt"
           grep -F "package: name='com.glasssign.app' versionCode='${version##*+}' versionName='${version%+*}'" "$RUNNER_TEMP/hoshiori-apk-badging.txt"
           "$tools/apksigner" verify --verbose "$apk"
-      - name: Upload debug APK
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: hoshiori-flutter-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: hoshiori-flutter-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error

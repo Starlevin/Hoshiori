@@ -27,10 +27,10 @@ Android 多平台游戏签到与角色 Box 助手（Flutter 主线）。包名 `
 flutter pub get --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub
-flutter build apk --debug --no-pub
+flutter build apk --release --no-pub
 ```
 
-> 发布提醒：同包名覆盖安装既有正式版 APK 必须使用**原发布签名证书**；本仓库默认未内置私钥，CI 仅构建用于测试的 Debug APK。
+> 发布提醒：统一构建并分发 AOT 优化的 **Release APK**（不要发布卡顿的 Debug 包）。如需同包名覆盖安装既有正式版 APK，请在 `android/key.properties` 中配置**原发布签名证书**（或在 GitHub Actions 配置 `ANDROID_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`）；未提供时默认回退为调试密钥签署的 Release AOT 包。
 
 ## 许可证
 
