@@ -127,13 +127,12 @@ void main() {
     }
   });
 
-  testWidgets('home does not claim that background sign-in is enabled',
-      (tester) async {
+  testWidgets('home shows honest default daily plan status', (tester) async {
     final controller = HomeController();
     addTearDown(controller.dispose);
     await tester
         .pumpWidget(MaterialApp(home: HomeScreen(controller: controller)));
-    expect(find.text('自动签到尚未启用，目前可手动签到'), findsOneWidget);
+    expect(find.text('点击启用本地定时签到'), findsOneWidget);
   });
 
   test('surface strength follows the original tint progression', () {

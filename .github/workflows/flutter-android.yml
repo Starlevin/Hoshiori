@@ -1,8 +1,10 @@
-name: Flutter SDK and Glass Preview
+name: Hoshiori Flutter Android CI
 
 'on':
   push:
-    branches: [flutter-sdk-glass-preview]
+    branches: [main, flutter-sdk-glass-preview]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read

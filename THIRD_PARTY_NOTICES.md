@@ -1,6 +1,14 @@
 # Third-party references
 
-The following notices are preserved from the native Kotlin predecessor on `main`. This branch uses Flutter.
+This Flutter branch is the primary Hoshiori line (`1.0.0+28`).
+
+## prism_ui (FlClash UI library)
+
+This project integrates [chen08209/prism_ui](https://github.com/chen08209/prism_ui) (commit `e5ade9163d68d64f653ab2a76811056a7a569370`, version `0.2.0`) for its liquid glass rendering pipeline (`LiquidGlassScope`, `LiquidGlassHost`, `LiquidGlass`, `NavigationDock`, and `shaders/liquid_glass.frag`).
+
+- License: **GNU General Public License v3.0 (GPL-3.0)**
+- Full license text: `licenses/prism_ui-LICENSE.txt`
+- Note: Combined distributions incorporating `prism_ui` must comply with GPL-3.0. Hoshiori's own source code remains under MIT where separable.
 
 ## NTE-Auto-Sign
 
@@ -8,7 +16,7 @@ Public account-login protocol compatibility was adapted with reference to [Candy
 
 ## FlClash
 
-[chen08209/FlClash](https://github.com/chen08209/FlClash/tree/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7), GPL-3.0, was consulted for theme feature organization. Hoshiori uses an independent native Compose implementation; no FlClash Dart source, images or shaders were copied. The mapping and explicit differences are documented in [the Kotlin branch design notes](https://github.com/Starlevin/Hoshiori/blob/main/docs/frontend-flclash-20261102.md).
+[chen08209/FlClash](https://github.com/chen08209/FlClash/tree/7fd417fb9a9a277c6a9339a8ac87f907df7c25f7), GPL-3.0, was consulted for theme feature organization and liquid glass architecture.
 
 ## MiyoQian
 
@@ -16,8 +24,4 @@ The public [Marchen-orz/MiyoQian constants](https://github.com/Marchen-orz/MiyoQ
 
 ## Runtime dependencies
 
-AndroidX, Jetpack Compose, WorkManager and lifecycle components (Apache-2.0); Kotlin and coroutines (Apache-2.0); OkHttp / Okio (Apache-2.0). Respective copyrights and licenses remain with their authors. Build dependencies are declared under `android/` and are not vendored here.
-
-## Liquid glass rendering
-
-The enhanced navigation material uses [liquiglass 1.0.0](https://pub.dev/packages/liquiglass/versions/1.0.0), Copyright 2026 Shayan, licensed under Apache-2.0. Its [license](licenses/liquiglass-LICENSE.txt) and [upstream notice](licenses/liquiglass-NOTICE.txt) are reproduced unmodified. The Hoshiori project license remains MIT.
+Flutter SDK (BSD-3-Clause); Dio, Crypto, Path, Path Provider, Shared Preferences, Flutter Secure Storage, Sqflite, WorkManager, InAppWebView, Collection, Path Parsing, and AndroidX components retain their respective upstream licenses.

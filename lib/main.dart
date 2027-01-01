@@ -5,8 +5,11 @@ import 'dart:math' show Random;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show SemanticsRole;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'data/game_catalog.dart';
+import 'data/models.dart';
 import 'data/sign_engine.dart';
 import 'login/login_platforms.dart';
 import 'ui/glass.dart';
@@ -18,13 +21,12 @@ void main() {
 }
 
 // ---------------------------------------------------------------------------
-// Appearance
+// 外观配置
 // ---------------------------------------------------------------------------
 
 enum AppThemeMode { system, light, dark }
 
-/// Everything the user can tune about the look of the app. Immutable so the
-/// settings dialog can work on a copy and push whole snapshots to the root.
+/// 应用外观状态：不可变对象，方便设置对话框实时预览与整体保存。
 class AppearanceState {
   const AppearanceState({
     this.themeMode = AppThemeMode.system,
@@ -77,8 +79,7 @@ class AppearanceState {
     );
   }
 
-  /// Seed actually handed to [ColorScheme.fromSeed]; [colorStyle] shifts it
-  /// towards grey or a pastel tint before the scheme is generated.
+  /// 传递给 Material [ColorScheme.fromSeed] 的有效种子色。
   Color get effectiveSeed {
     final Color base = Color(seedColor);
     switch (colorStyle) {
@@ -135,7 +136,7 @@ class AppearanceState {
       await prefs.setString(_kGlassStrength, glassStrength.name);
       await prefs.setDouble(_kTextScale, textScale);
     } catch (_) {
-      // Persisting appearance is best effort; the in-memory state still applies.
+      // 偏好持久化尽力而为，内存中状态仍立即生效。
     }
   }
 }
@@ -186,7 +187,7 @@ ThemeData _buildTheme(AppearanceState appearance, Brightness brightness) {
 }
 
 // ---------------------------------------------------------------------------
-// App root
+// 应用根组件
 // ---------------------------------------------------------------------------
 
 class HoshioriApp extends StatefulWidget {
@@ -207,6 +208,8 @@ class _HoshioriAppState extends State<HoshioriApp> {
     super.initState();
     _restoreAppearance();
     _controller.load(_repository);
+    unawaited(_controller.loadSchedulePreferences());
+    unawaited(_controller.loadCachedBox());
   }
 
   @override
@@ -240,11 +243,31 @@ class _HoshioriAppState extends State<HoshioriApp> {
       themeMode: _materialThemeMode(_appearance.themeMode),
       builder: (BuildContext context, Widget? child) {
         final MediaQueryData media = MediaQuery.of(context);
+        final Brightness brightness = switch (_appearance.themeMode) {
+          AppThemeMode.light => Brightness.light,
+          AppThemeMode.dark => Brightness.dark,
+          AppThemeMode.system => media.platformBrightness,
+        };
+        final bool pureBlackActive =
+            _appearance.pureBlack && brightness == Brightness.dark;
+        final bool glassEnabled = useLiquidGlassNavigation(
+          strength: _appearance.glassStrength,
+          pureBlackActive: pureBlackActive,
+          highContrast: media.highContrast,
+        );
         return MediaQuery(
           data: media.copyWith(
             textScaler: TextScaler.linear(_appearance.textScale),
           ),
-          child: child ?? const SizedBox.shrink(),
+          child: HoshioriPrismRoot(
+            seedColor: Color(_appearance.seedColor),
+            brightness: brightness,
+            colorStyle: _appearance.colorStyle,
+            pureBlack: _appearance.pureBlack,
+            strength: _appearance.glassStrength,
+            glassEnabled: glassEnabled,
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
       },
       home: _RootShell(
@@ -258,7 +281,7 @@ class _HoshioriAppState extends State<HoshioriApp> {
 }
 
 // ---------------------------------------------------------------------------
-// Root shell: three tabs + fixed navigation + appearance dialog
+// 根布局：四页 + prism_ui 液态玻璃 NavigationDock + 外观设置
 // ---------------------------------------------------------------------------
 
 class _RootShell extends StatefulWidget {
@@ -283,6 +306,37 @@ class _RootShellState extends State<_RootShell> {
   bool _loginBusy = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.requestRelogin = _reloginAccount;
+  }
+
+  @override
+  void didUpdateWidget(covariant _RootShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.requestRelogin = null;
+      widget.controller.requestRelogin = _reloginAccount;
+    }
+  }
+
+  static const List<prism.NavigationDestination> _dockDestinations =
+      <prism.NavigationDestination>[
+    prism.NavigationDestination(glyph: HoshioriGlyphs.home, label: '首页'),
+    prism.NavigationDestination(glyph: HoshioriGlyphs.accounts, label: '绑定'),
+    prism.NavigationDestination(glyph: HoshioriGlyphs.box, label: 'Box'),
+    prism.NavigationDestination(glyph: HoshioriGlyphs.records, label: '记录'),
+  ];
+
+  static const List<NavigationDestination> _fallbackDestinations =
+      <NavigationDestination>[
+    NavigationDestination(icon: Icon(Icons.home_rounded), label: '首页'),
+    NavigationDestination(icon: Icon(Icons.link_rounded), label: '绑定'),
+    NavigationDestination(icon: Icon(Icons.inventory_2_outlined), label: 'Box'),
+    NavigationDestination(icon: Icon(Icons.history_rounded), label: '记录'),
+  ];
+
+  @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool pureBlackActive =
@@ -292,11 +346,8 @@ class _RootShellState extends State<_RootShell> {
       pureBlackActive: pureBlackActive,
       highContrast: MediaQuery.highContrastOf(context),
     );
-    // Only an actually painted glass bar lets the content run underneath; then
-    // the scroll views reserve the bar height so their last row stays reachable.
-    final double dockInset = glassNav
-        ? liquidGlassNavigationHeight + MediaQuery.paddingOf(context).bottom
-        : 0;
+    final double dockInset = glassNav ? liquidGlassDockInset(context) : 0;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBody: glassNav,
@@ -317,6 +368,11 @@ class _RootShellState extends State<_RootShell> {
               onAppearance: _openSettings,
               dockInset: dockInset,
             ),
+            BoxScreen(
+              controller: widget.controller,
+              onAppearance: _openSettings,
+              dockInset: dockInset,
+            ),
             RecordsScreen(
               controller: widget.controller,
               onAppearance: _openSettings,
@@ -330,11 +386,8 @@ class _RootShellState extends State<_RootShell> {
         strength: widget.appearance.glassStrength,
         selectedIndex: _index,
         onDestinationSelected: (int index) => setState(() => _index = index),
-        destinations: const <NavigationDestination>[
-          NavigationDestination(icon: Icon(Icons.home_rounded), label: '首页'),
-          NavigationDestination(icon: Icon(Icons.link_rounded), label: '绑定'),
-          NavigationDestination(icon: Icon(Icons.history_rounded), label: '记录'),
-        ],
+        dockDestinations: _dockDestinations,
+        destinations: _fallbackDestinations,
       ),
     );
   }
@@ -396,6 +449,36 @@ class _RootShellState extends State<_RootShell> {
     await _openLogin(platform);
   }
 
+  Future<void> _reloginAccount(Account account) async {
+    if (_loginBusy) return;
+    final platform = LoginPlatforms.of(account.provider);
+    final Map<String, dynamic>? credentials = await Navigator.of(context)
+        .push<Map<String, dynamic>>(
+          MaterialPageRoute<Map<String, dynamic>>(
+            fullscreenDialog: true,
+            builder: (BuildContext routeContext) =>
+                LoginPage(platform: platform),
+          ),
+        );
+    if (credentials == null || !mounted) return;
+    setState(() => _loginBusy = true);
+    try {
+      final store = SecureStore();
+      await store.save(
+        account.id,
+        GameCatalog.scope(account.provider, account.gameIds, credentials),
+      );
+      final msg = await widget.controller.verifyAccount(account);
+      if (!mounted) return;
+      _snack('已更新「${account.nickname}」授权：$msg');
+    } catch (_) {
+      if (!mounted) return;
+      _snack('更新授权失败，请重试');
+    } finally {
+      if (mounted) setState(() => _loginBusy = false);
+    }
+  }
+
   Future<void> _openLogin(LoginPlatform platform) async {
     final Map<String, dynamic>? credentials = await Navigator.of(context)
         .push<Map<String, dynamic>>(
@@ -415,22 +498,26 @@ class _RootShellState extends State<_RootShell> {
   ) async {
     setState(() => _loginBusy = true);
     final int existing = widget.controller.accounts
-        .where((dynamic account) => account.provider == platform.id)
+        .where((Account account) => account.provider == platform.id)
         .length;
     final String nickname = existing == 0
         ? platform.title
         : '${platform.title} ${existing + 1}';
     try {
-      await LocalSignEngine.addAccount(
+      final defaultGames = GameCatalog.idsFor(platform.id);
+      final newId = await LocalSignEngine.addAccount(
         widget.repository,
         SecureStore(),
         platform.id,
         nickname,
         credentials,
+        gameIds: defaultGames,
       );
+      final engine = LocalSignEngine(widget.repository, SecureStore());
+      final verifyMsg = await engine.verify(newId);
       await widget.controller.load(widget.repository);
       if (!mounted) return;
-      _snack('已添加账号：$nickname');
+      _snack('已添加账号：$nickname（$verifyMsg）');
     } catch (_) {
       if (!mounted) return;
       _snack('保存登录失败，请稍后重试');
@@ -446,7 +533,7 @@ class _RootShellState extends State<_RootShell> {
 }
 
 // ---------------------------------------------------------------------------
-// Appearance dialog
+// 外观设置对话框
 // ---------------------------------------------------------------------------
 
 const List<int> _seedPresets = <int>[
@@ -569,7 +656,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               ],
             ),
             const SizedBox(height: 16),
-            const _SectionLabel('界面材质'),
+            const _SectionLabel('界面材质（prism_ui 液态玻璃）'),
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
@@ -597,7 +684,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             ),
             const SizedBox(height: 8),
             Text(
-              '标准：底栏与设置使用轻量折射。增强：更透，边缘高光更明显。简洁、深色纯黑、高对比或设备不支持时使用实底。',
+              '标准 / 增强使用 FlClash 同款 prism_ui 液态玻璃着色器与悬浮 Dock 透镜。简洁、深色纯黑、高对比或设备不支持时自动回退为实底。',
               style: text.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
                 height: 1.4,
@@ -759,7 +846,7 @@ class _SeedDot extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// In-app login page
+// 应用内官方网页登录页
 // ---------------------------------------------------------------------------
 
 class LoginPage extends StatefulWidget {
@@ -934,7 +1021,7 @@ class _LoginPageState extends State<LoginPage> {
         final String value = SessionHarvest.unwrap(raw.toString());
         if (value.isNotEmpty) values[key] = value;
       } catch (_) {
-        // A key may be unreadable on the current origin; skip it.
+        // 个别源下可能无权读取某键，安全跳过。
       }
     }
     return values;

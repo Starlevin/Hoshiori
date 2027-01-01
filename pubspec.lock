@@ -288,13 +288,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "4.0.0"
-  liquiglass:
-    dependency: "direct main"
-    description:
-      name: liquiglass
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.0.0"
   listen:
     dependency: transitive
     description:
@@ -343,6 +336,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.9.1"
+  path_parsing:
+    dependency: transitive
+    description:
+      name: path_parsing
+      sha256: "883402936929eac138ee0a45da5b0f2c80f89913e6dc3bf77eb65b84b409c6ca"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.1.0"
   path_provider:
     dependency: "direct main"
     description:
@@ -407,6 +408,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.8"
+  prism_ui:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: e5ade9163d68d64f653ab2a76811056a7a569370
+      resolved-ref: e5ade9163d68d64f653ab2a76811056a7a569370
+      url: "https://github.com/chen08209/prism_ui.git"
+    source: git
+    version: "0.2.0"
   shared_preferences:
     dependency: "direct main"
     description:

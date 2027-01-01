@@ -1,18 +1,40 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/box_service.dart';
+import '../core/scheduler.dart';
 import '../data/game_catalog.dart';
 import '../data/models.dart';
 import '../data/sign_engine.dart';
 import '../login/login_platforms.dart';
 import 'glass.dart';
 
-/// Shared state for the three local-only screens.
+/// 四个本地页面的共享控制器：负责账号、签到、定时计划、历史汇总与脱敏 Box 服务。
 class HomeController extends ChangeNotifier {
-  HomeController({LocalSignEngine? engine, SecureStore? credentials})
-      : _engine = engine,
-        _credentials = credentials ?? engine?.credentials ?? SecureStore();
+  HomeController({
+    LocalSignEngine? engine,
+    SecureStore? credentials,
+    BoxFetcher? boxFetcher,
+    BoxStore? boxStore,
+  })  : _engine = engine,
+        _credentials = credentials ?? engine?.credentials ?? SecureStore(),
+        _boxFetcher = boxFetcher ?? BoxFetcher(),
+        _boxStore = boxStore ?? BoxStore() {
+    boxServer = BoxLocalServer(snapshotProvider: () => boxSnapshot);
+  }
+
+  static const String _kDailyEnabled = 'schedule.daily_enabled';
+  static const String _kDailyHour = 'schedule.daily_hour';
+  static const String _kDailyMinute = 'schedule.daily_minute';
 
   final SecureStore _credentials;
+  final BoxFetcher _boxFetcher;
+  final BoxStore _boxStore;
+  late final BoxLocalServer boxServer;
+
   bool _removingAccount = false;
 
   LocalSignEngine? _engine;
@@ -20,17 +42,32 @@ class HomeController extends ChangeNotifier {
 
   List<Account> accounts = const <Account>[];
   List<CheckRecord> todayRecords = const <CheckRecord>[];
+  List<HistoryDay> historyDays = const <HistoryDay>[];
   bool running = false;
   GlassStrength glassStrength = GlassStrength.standard;
 
-  /// Last user-facing failure, cleared on the next successful load.
+  bool dailyEnabled = false;
+  int dailyHour = 8;
+  int dailyMinute = 10;
+
+  PlayerBoxSnapshot? boxSnapshot;
+  bool boxLoading = false;
+  String? boxError;
+  ({String jsonPath, String mdPath})? lastExportPaths;
+
+  /// 最近一次面向用户的错误提示，下次成功加载时清除。
   String? lastError;
 
-  /// Hook for the "重新登录" menu entry; the host screen decides how to open
-  /// the login flow. When null the entry falls back to a hint.
+  /// 「重新登录」菜单回调，由宿主界面打开对应平台登录页。
   void Function(Account account)? requestRelogin;
 
   SignRepository? get repository => _repository;
+
+  @override
+  void dispose() {
+    unawaited(boxServer.stop());
+    super.dispose();
+  }
 
   Future<void> load(SignRepository repo, {String? operationError}) async {
     _repository = repo;
@@ -38,8 +75,15 @@ class HomeController extends ChangeNotifier {
       final List<Account> loadedAccounts = await repo.accounts();
       final List<CheckRecord> loadedRecords =
           await repo.records(SignRepository.day());
+      List<HistoryDay> loadedHistory = const <HistoryDay>[];
+      try {
+        loadedHistory = await repo.history();
+      } catch (_) {
+        loadedHistory = const <HistoryDay>[];
+      }
       accounts = List<Account>.unmodifiable(loadedAccounts);
       todayRecords = List<CheckRecord>.unmodifiable(loadedRecords);
+      historyDays = List<HistoryDay>.unmodifiable(loadedHistory);
       lastError = operationError;
     } catch (_) {
       lastError = operationError ?? '无法读取本地数据，请稍后重试';
@@ -47,7 +91,106 @@ class HomeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> checkinAll() async {
+  Future<void> loadSchedulePreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      dailyEnabled = prefs.getBool(_kDailyEnabled) ?? false;
+      dailyHour = (prefs.getInt(_kDailyHour) ?? 8).clamp(0, 23);
+      dailyMinute = (prefs.getInt(_kDailyMinute) ?? 10).clamp(0, 59);
+      notifyListeners();
+      if (dailyEnabled) {
+        await SignScheduler.scheduleDaily(hour: dailyHour, minute: dailyMinute);
+      }
+    } catch (_) {
+      // 在单元测试或无原生通道环境下安全忽略 WorkManager 注册。
+    }
+  }
+
+  Future<bool> updateDailyPlan({
+    required bool enabled,
+    required int hour,
+    required int minute,
+  }) async {
+    final safeHour = hour.clamp(0, 23);
+    final safeMinute = minute.clamp(0, 59);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kDailyEnabled, enabled);
+      await prefs.setInt(_kDailyHour, safeHour);
+      await prefs.setInt(_kDailyMinute, safeMinute);
+      if (enabled) {
+        await SignScheduler.scheduleDaily(hour: safeHour, minute: safeMinute);
+      } else {
+        await SignScheduler.cancel();
+      }
+      dailyEnabled = enabled;
+      dailyHour = safeHour;
+      dailyMinute = safeMinute;
+      lastError = null;
+      notifyListeners();
+      return true;
+    } catch (_) {
+      lastError = '未能更新自动签到计划，请稍后重试';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> loadCachedBox() async {
+    try {
+      final cached = await _boxStore.load();
+      if (cached != null && boxSnapshot == null) {
+        boxSnapshot = cached;
+        notifyListeners();
+      }
+    } catch (_) {
+      // 缓存读取失败不阻断应用启动。
+    }
+  }
+
+  Future<void> syncBox() async {
+    final repo = _repository;
+    if (repo == null || boxLoading) return;
+    boxLoading = true;
+    boxError = null;
+    notifyListeners();
+    try {
+      final snapshot = await _boxFetcher.fetchAll(
+        repository: repo,
+        credentials: _credentials,
+      );
+      boxSnapshot = snapshot;
+      try {
+        lastExportPaths = await _boxStore.save(snapshot);
+      } catch (_) {
+        // 文件保存失败仍保留内存快照供复制和局域网读取。
+      }
+    } catch (_) {
+      boxError = '同步 Box 失败，请确认网络和账号授权状态';
+    } finally {
+      boxLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String?> toggleBoxServer({
+    required bool enable,
+    bool lanVisible = true,
+  }) async {
+    try {
+      if (enable) {
+        await boxServer.start(lanVisible: lanVisible);
+      } else {
+        await boxServer.stop();
+      }
+      notifyListeners();
+      return null;
+    } catch (_) {
+      return '无法启动本地读取服务，请检查端口是否被占用';
+    }
+  }
+
+  Future<void> checkinAll({List<String>? ids}) async {
     final SignRepository? repo = _repository;
     if (repo == null || running || _removingAccount) return;
     running = true;
@@ -57,13 +200,30 @@ class HomeController extends ChangeNotifier {
     try {
       final LocalSignEngine engine =
           _engine ??= LocalSignEngine(repo, _credentials);
-      await engine.run();
+      await engine.run(ids: ids);
     } catch (_) {
       error = '一键签到失败，请检查账号授权后重试';
     } finally {
       running = false;
       await load(repo, operationError: error);
     }
+  }
+
+  Future<String> verifyAccount(Account account) async {
+    final SignRepository? repo = _repository;
+    if (repo == null) return '本地数据库尚未就绪';
+    final LocalSignEngine engine =
+        _engine ??= LocalSignEngine(repo, _credentials);
+    final msg = await engine.verify(account.id);
+    await load(repo);
+    return msg;
+  }
+
+  Future<void> toggleAccountEnabled(Account account) async {
+    final SignRepository? repo = _repository;
+    if (repo == null) return;
+    await repo.enabled(account.id, !account.enabled);
+    await load(repo);
   }
 
   Future<bool> removeAccount(Account account) async {
@@ -76,7 +236,6 @@ class HomeController extends ChangeNotifier {
     _removingAccount = true;
     try {
       await LocalSignEngine.removeAccount(repo, _credentials, account.id);
-      // Remove a successfully deleted account even if refreshing other rows fails.
       accounts = List<Account>.unmodifiable(
         accounts.where((item) => item.id != account.id),
       );
@@ -102,8 +261,7 @@ class HomeController extends ChangeNotifier {
   }
 }
 
-/// Raw status values are only produced by the local engine; the labels below
-/// are the single place the UI turns them into Chinese.
+/// 将底层状态值映射为面向用户的简体中文标签。
 String statusLabel(String status) {
   switch (status) {
     case 'success':
@@ -192,8 +350,11 @@ List<String> gameTitlesOf(Account account) {
   return titles;
 }
 
+String _formatTime(int hour, int minute) =>
+    '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
+
 // ---------------------------------------------------------------------------
-// Home
+// 首页
 // ---------------------------------------------------------------------------
 
 class HomeScreen extends StatelessWidget {
@@ -216,6 +377,96 @@ class HomeScreen extends StatelessWidget {
     await controller.load(repository);
   }
 
+  Future<void> _openScheduleDialog(BuildContext context) async {
+    bool enabled = controller.dailyEnabled;
+    int hour = controller.dailyHour;
+    int minute = controller.dailyMinute;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setLocal) {
+            return AlertDialog(
+              title: const Text('每日自动签到'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('启用本地定时签到'),
+                    subtitle: const Text('通过 Android WorkManager 在联网后执行'),
+                    value: enabled,
+                    onChanged: (v) => setLocal(() => enabled = v),
+                  ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.access_time_rounded),
+                    title: const Text('计划时间'),
+                    subtitle: Text(_formatTime(hour, minute)),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    enabled: enabled,
+                    onTap: () async {
+                      final picked = await showTimePicker(
+                        context: ctx,
+                        initialTime: TimeOfDay(hour: hour, minute: minute),
+                      );
+                      if (picked != null) {
+                        setLocal(() {
+                          hour = picked.hour;
+                          minute = picked.minute;
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '提示：受 Android 省电策略影响，实际触发时间可能会略有延迟；已成功项不会重复提交。',
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: const Text('保存'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (saved == true && context.mounted) {
+      final ok = await controller.updateDailyPlan(
+        enabled: enabled,
+        hour: hour,
+        minute: minute,
+      );
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? (enabled
+                    ? '已开启每日 ${_formatTime(hour, minute)} 自动签到'
+                    : '已关闭自动签到计划')
+                : (controller.lastError ?? '保存失败'),
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -224,6 +475,7 @@ class HomeScreen extends StatelessWidget {
         final ColorScheme scheme = Theme.of(context).colorScheme;
         final int accounts = controller.accounts.length;
         final int records = controller.todayRecords.length;
+        final int chars = controller.boxSnapshot?.totalCharacters ?? 0;
         return Scaffold(
           backgroundColor: Colors.transparent,
           body: SafeArea(
@@ -251,11 +503,15 @@ class HomeScreen extends StatelessWidget {
                     style: TextStyle(color: scheme.error, fontSize: 12),
                   ),
                 ],
-                _DailyPlanCard(controller: controller),
+                _DailyPlanCard(
+                  controller: controller,
+                  onTap: () => _openScheduleDialog(context),
+                ),
                 const SizedBox(height: 14),
                 _ShortcutRow(
                   accounts: accounts,
                   records: records,
+                  boxChars: chars,
                   onNavigate: onNavigate,
                 ),
                 if (accounts == 0) ...<Widget>[
@@ -417,7 +673,7 @@ class _OverviewCard extends StatelessWidget {
           Divider(
             height: 1,
             thickness: 1,
-            color: scheme.outlineVariant.withOpacity(0.65),
+            color: scheme.outlineVariant.withValues(alpha: 0.65),
           ),
           const SizedBox(height: 16),
           Row(
@@ -499,16 +755,24 @@ Color _rose(BuildContext context) =>
         : const Color(0xFFB42318);
 
 class _DailyPlanCard extends StatelessWidget {
-  const _DailyPlanCard({required this.controller});
+  const _DailyPlanCard({
+    required this.controller,
+    required this.onTap,
+  });
 
   final HomeController controller;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
+    final String subtitle = controller.dailyEnabled
+        ? '已启用 · 每天 ${_formatTime(controller.dailyHour, controller.dailyMinute)} 自动执行'
+        : '点击启用本地定时签到';
 
     return GlassCard(
       strength: controller.glassStrength,
+      onTap: onTap,
       child: Row(
         children: <Widget>[
           Icon(Icons.schedule_rounded, size: 21, color: scheme.primary),
@@ -527,7 +791,7 @@ class _DailyPlanCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '自动签到尚未启用，目前可手动签到',
+                  subtitle,
                   style: TextStyle(
                     color: scheme.onSurfaceVariant,
                     fontSize: 12,
@@ -538,7 +802,8 @@ class _DailyPlanCard extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           GlassChip(
-            text: '${controller.accounts.length} 个账号',
+            text: controller.dailyEnabled ? '已开启' : '未启用',
+            color: controller.dailyEnabled ? _mint(context) : null,
             strength: controller.glassStrength,
           ),
         ],
@@ -551,11 +816,13 @@ class _ShortcutRow extends StatelessWidget {
   const _ShortcutRow({
     required this.accounts,
     required this.records,
+    required this.boxChars,
     required this.onNavigate,
   });
 
   final int accounts;
   final int records;
+  final int boxChars;
   final ValueChanged<int>? onNavigate;
 
   @override
@@ -565,18 +832,27 @@ class _ShortcutRow extends StatelessWidget {
         Expanded(
           child: _ShortcutCard(
             icon: Icons.link_rounded,
-            title: '管理绑定',
-            subtitle: '$accounts 条账号绑定',
+            title: '绑定',
+            subtitle: '$accounts 条账号',
             onTap: onNavigate == null ? null : () => onNavigate!(1),
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
           child: _ShortcutCard(
-            icon: Icons.history_rounded,
-            title: '执行记录',
-            subtitle: '今天 $records 项任务',
+            icon: Icons.inventory_2_outlined,
+            title: '角色 Box',
+            subtitle: boxChars > 0 ? '$boxChars 名角色' : '供 AI 读取',
             onTap: onNavigate == null ? null : () => onNavigate!(2),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _ShortcutCard(
+            icon: Icons.history_rounded,
+            title: '记录',
+            subtitle: '今日 $records 项',
+            onTap: onNavigate == null ? null : () => onNavigate!(3),
           ),
         ),
       ],
@@ -601,13 +877,13 @@ class _ShortcutCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     return GlassCard(
-      padding: const EdgeInsets.all(15),
+      padding: const EdgeInsets.all(14),
       onTap: onTap,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Icon(icon, size: 23, color: scheme.primary),
-          const SizedBox(height: 13),
+          Icon(icon, size: 22, color: scheme.primary),
+          const SizedBox(height: 12),
           Text(
             title,
             style: TextStyle(
@@ -619,6 +895,8 @@ class _ShortcutCard extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: scheme.onSurfaceVariant,
               fontSize: 11,
@@ -681,7 +959,7 @@ class _RecordRow extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Accounts
+// 账号绑定页
 // ---------------------------------------------------------------------------
 
 class AccountsScreen extends StatelessWidget {
@@ -732,7 +1010,7 @@ class AccountsScreen extends StatelessWidget {
                   child: _EmptyHint(
                     icon: Icons.person_add_alt_1_rounded,
                     title: '还没有绑定账号',
-                    subtitle: '点右下角「添加账号」，在官方页面登录后本机保存会话。',
+                    subtitle: '点右下角「添加账号」，在官方页面登录后本机加密保存会话。',
                   ),
                 )
               : ListView.separated(
@@ -788,19 +1066,38 @@ class _AccountCard extends StatelessWidget {
     messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _handleMenu(BuildContext context, String value) {
-    if (value == 'delete') {
-      _confirmDelete(context);
-      return;
+  Future<void> _handleMenu(BuildContext context, String value) async {
+    final messenger = ScaffoldMessenger.of(context);
+    switch (value) {
+      case 'delete':
+        await _confirmDelete(context);
+        return;
+      case 'checkin':
+        await controller.checkinAll(ids: <String>[account.id]);
+        if (!messenger.mounted) return;
+        messenger.showSnackBar(
+          SnackBar(content: Text('已完成「${account.nickname}」签到检查')),
+        );
+        return;
+      case 'verify':
+        final msg = await controller.verifyAccount(account);
+        if (!messenger.mounted) return;
+        messenger.showSnackBar(SnackBar(content: Text(msg)));
+        return;
+      case 'toggle':
+        await controller.toggleAccountEnabled(account);
+        return;
+      case 'relogin':
+        final void Function(Account account)? hook = controller.requestRelogin;
+        if (hook == null) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('请从登录入口重新授权该账号')),
+          );
+          return;
+        }
+        hook(account);
+        return;
     }
-    final void Function(Account account)? hook = controller.requestRelogin;
-    if (hook == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请从登录入口重新授权该账号')),
-      );
-      return;
-    }
-    hook(account);
   }
 
   @override
@@ -856,6 +1153,18 @@ class _AccountCard extends StatelessWidget {
                 tooltip: '更多操作',
                 onSelected: (String value) => _handleMenu(context, value),
                 itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'checkin',
+                    child: Text('立即签到'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'verify',
+                    child: Text('验证授权'),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'toggle',
+                    child: Text(account.enabled ? '暂停自动签到' : '恢复自动签到'),
+                  ),
                   if (controller.requestRelogin != null)
                     const PopupMenuItem<String>(
                       value: 'relogin',
@@ -881,7 +1190,7 @@ class _AccountCard extends StatelessWidget {
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: text.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant.withOpacity(0.85),
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
               ),
             ),
           ],
@@ -892,7 +1201,356 @@ class _AccountCard extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Records
+// 角色 Box 页（供 AI 助手读取）
+// ---------------------------------------------------------------------------
+
+class BoxScreen extends StatelessWidget {
+  const BoxScreen({
+    super.key,
+    required this.controller,
+    this.dockInset = 0,
+    this.onAppearance,
+  });
+
+  final HomeController controller;
+  final double dockInset;
+  final VoidCallback? onAppearance;
+
+  Future<void> _copy(BuildContext context, String label, String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已复制 $label 到剪贴板')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        final snapshot = controller.boxSnapshot;
+        final server = controller.boxServer;
+        final scheme = Theme.of(context).colorScheme;
+        final text = Theme.of(context).textTheme;
+
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
+            title: const Text('角色 Box · AI 读取'),
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            actions: <Widget>[
+              if (onAppearance != null)
+                IconButton(
+                  onPressed: onAppearance,
+                  tooltip: '外观主题',
+                  icon: const Icon(Icons.palette_outlined),
+                ),
+            ],
+          ),
+          body: ListView(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 32 + dockInset),
+            children: <Widget>[
+              GlassCard(
+                strength: controller.glassStrength,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'AI 助手导出（已脱敏）',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      snapshot == null
+                          ? '点击「同步 Box」从官方只读接口整理角色列表与今日签到状态。导出内容绝不包含 Cookie、Token 或密码。'
+                          : '最近同步：${snapshot.exportedAt} · ${snapshot.entries.length} 个角色条目 · 共 ${snapshot.totalCharacters} 名角色/干员',
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (controller.boxError != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(
+                        controller.boxError!,
+                        style: text.bodySmall?.copyWith(color: scheme.error),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        FilledButton.icon(
+                          onPressed: controller.boxLoading
+                              ? null
+                              : () => controller.syncBox(),
+                          icon: controller.boxLoading
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.sync_rounded),
+                          label: Text(
+                            controller.boxLoading ? '同步中…' : '同步 Box',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: snapshot == null
+                              ? null
+                              : () => _copy(
+                                    context,
+                                    'Markdown 摘要',
+                                    snapshot.toMarkdown(),
+                                  ),
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          label: const Text('复制 AI 摘要'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: snapshot == null
+                              ? null
+                              : () => _copy(
+                                    context,
+                                    'JSON 数据',
+                                    snapshot.toPrettyJson(),
+                                  ),
+                          icon: const Icon(Icons.data_object_rounded, size: 18),
+                          label: const Text('复制 JSON'),
+                        ),
+                      ],
+                    ),
+                    if (controller.lastExportPaths != null) ...<Widget>[
+                      const SizedBox(height: 10),
+                      Text(
+                        '本地文件：${controller.lastExportPaths!.mdPath}',
+                        style: text.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              GlassCard(
+                strength: controller.glassStrength,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('局域网只读 HTTP / MCP 服务'),
+                      subtitle: const Text('默认关闭；开启后 AI 助手可通过随机口令 URL 读取 Box'),
+                      value: server.isRunning,
+                      onChanged: (enable) async {
+                        final err =
+                            await controller.toggleBoxServer(enable: enable);
+                        if (err != null && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(err)),
+                          );
+                        }
+                      },
+                    ),
+                    if (server.isRunning) ...<Widget>[
+                      const Divider(height: 16),
+                      _EndpointRow(
+                        label: 'AI 摘要 (Markdown)',
+                        url: server.boxMarkdownUrl,
+                        onCopy: () => _copy(
+                          context,
+                          'Markdown 地址',
+                          server.boxMarkdownUrl,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _EndpointRow(
+                        label: '结构化数据 (JSON)',
+                        url: server.boxJsonUrl,
+                        onCopy: () => _copy(
+                          context,
+                          'JSON 地址',
+                          server.boxJsonUrl,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _EndpointRow(
+                        label: 'MCP 工具端点 (POST)',
+                        url: server.mcpUrl,
+                        onCopy: () => _copy(
+                          context,
+                          'MCP 地址',
+                          server.mcpUrl,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (snapshot == null || snapshot.entries.isEmpty)
+                const _EmptyHint(
+                  icon: Icons.inventory_2_outlined,
+                  title: '尚未同步角色 Box',
+                  subtitle: '绑定账号后点击上方「同步 Box」，即可查看并导出给 AI 助手分析。',
+                )
+              else
+                for (final entry in snapshot.entries)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _GameBoxCard(
+                      entry: entry,
+                      strength: controller.glassStrength,
+                    ),
+                  ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EndpointRow extends StatelessWidget {
+  const _EndpointRow({
+    required this.label,
+    required this.url,
+    required this.onCopy,
+  });
+
+  final String label;
+  final String url;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(label, style: text.labelMedium),
+              Text(
+                url,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        IconButton(
+          onPressed: onCopy,
+          tooltip: '复制地址',
+          icon: const Icon(Icons.copy_rounded, size: 18),
+        ),
+      ],
+    );
+  }
+}
+
+class _GameBoxCard extends StatelessWidget {
+  const _GameBoxCard({required this.entry, required this.strength});
+
+  final GameBoxEntry entry;
+  final GlassStrength strength;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final preview = entry.characters.take(8).toList();
+    return GlassCard(
+      strength: strength,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '${entry.gameTitle} · ${entry.roleName}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              GlassChip(
+                text: '${entry.characters.length} 角色',
+                strength: GlassStrength.none,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              if (entry.roleUid.isNotEmpty)
+                GlassChip(text: 'UID ${entry.roleUid}', strength: GlassStrength.none),
+              if (entry.level != null)
+                GlassChip(text: 'Lv.${entry.level}', strength: GlassStrength.none),
+              GlassChip(
+                text: statusLabel(entry.todayCheckinStatus),
+                color: statusColor(context, entry.todayCheckinStatus),
+                strength: GlassStrength.none,
+              ),
+            ],
+          ),
+          if (entry.note.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              entry.note,
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+          if (preview.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final c in preview)
+                  GlassChip(
+                    text: c.level != null ? '${c.name} Lv.${c.level}' : c.name,
+                    strength: GlassStrength.none,
+                  ),
+                if (entry.characters.length > preview.length)
+                  GlassChip(
+                    text: '+${entry.characters.length - preview.length}',
+                    strength: GlassStrength.none,
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 签到记录页
 // ---------------------------------------------------------------------------
 
 class RecordsScreen extends StatelessWidget {
@@ -941,8 +1599,11 @@ class RecordsScreen extends StatelessWidget {
                 )
               else
                 ...groups,
-              const SizedBox(height: 20),
-              _HistoryPlaceholder(strength: controller.glassStrength),
+              const SizedBox(height: 12),
+              _HistorySummaryCard(
+                days: controller.historyDays,
+                strength: controller.glassStrength,
+              ),
             ],
           ),
         );
@@ -1081,41 +1742,65 @@ class _AccountRecordsCard extends StatelessWidget {
   }
 }
 
-class _HistoryPlaceholder extends StatelessWidget {
-  const _HistoryPlaceholder({required this.strength});
+class _HistorySummaryCard extends StatelessWidget {
+  const _HistorySummaryCard({required this.days, required this.strength});
 
+  final List<HistoryDay> days;
   final GlassStrength strength;
 
   @override
   Widget build(BuildContext context) {
     final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme scheme = Theme.of(context).colorScheme;
+    final recent = days.take(7).toList();
     return GlassCard(
       strength: strength,
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Icon(Icons.history_rounded, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '历史汇总',
-                  style:
-                      text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '近 90 天的成功与待确认统计将在后续版本接入，目前仅展示今天的记录。',
-                  style: text.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
+          Row(
+            children: <Widget>[
+              Icon(Icons.history_rounded, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '历史汇总（近 90 天）',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
+          const SizedBox(height: 8),
+          if (recent.isEmpty)
+            Text(
+              '暂无历史签到统计，完成签到后将按日期自动汇总。',
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            )
+          else
+            for (final item in recent)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(child: Text(item.day, style: text.bodyMedium)),
+                    Text(
+                      '成功 ${item.ok} / ${item.total}',
+                      style: text.bodySmall?.copyWith(color: _mint(context)),
+                    ),
+                    if (item.attention > 0) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Text(
+                        '需处理 ${item.attention}',
+                        style: text.bodySmall?.copyWith(color: _amber(context)),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
         ],
       ),
     );
@@ -1123,7 +1808,7 @@ class _HistoryPlaceholder extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Shared
+// 通用空态
 // ---------------------------------------------------------------------------
 
 class _EmptyHint extends StatelessWidget {

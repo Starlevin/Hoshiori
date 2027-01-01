@@ -651,12 +651,16 @@ class LocalSignEngine {
       String provider,
       String nickname,
       Map<String, dynamic> c,
-      {String gameId = ''}) {
+      {String gameId = '',
+      List<String>? gameIds}) {
     return mutex.withLock(() async {
       final id = _uuid();
-      await credentials.save(id, GameCatalog.scope(provider, gameId, c));
+      final Object scopeTarget =
+          (gameIds != null && gameIds.isNotEmpty) ? gameIds : gameId;
+      await credentials.save(id, GameCatalog.scope(provider, scopeTarget, c));
       try {
-        await repository.add(provider, nickname, id: id, gameId: gameId);
+        await repository.add(provider, nickname,
+            id: id, gameId: gameId, gameIds: gameIds);
       } catch (e) {
         await credentials.delete(id);
         rethrow;
@@ -686,6 +690,8 @@ class LocalSignEngine {
 
   Future<RunSummary> run({List<String>? ids}) {
     return mutex.withLock(() async {
+      // 启动签到前先恢复上次被系统强杀而滞留在 running 的任务，避免永久跳过。
+      await repository.recoverInterrupted();
       final day = SignRepository.day();
       var attempted = 0;
       var skipped = 0;
