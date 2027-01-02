@@ -32,6 +32,7 @@ class HomeController extends ChangeNotifier {
   static const String _kDailyEnabled = 'schedule.daily_enabled';
   static const String _kDailyHour = 'schedule.daily_hour';
   static const String _kDailyMinute = 'schedule.daily_minute';
+  static const String _kAutoSyncBox = 'box.auto_sync';
 
   final SecureStore _credentials;
   final BoxFetcher _boxFetcher;
@@ -40,6 +41,7 @@ class HomeController extends ChangeNotifier {
   late final BoxLocalServer boxServer;
 
   bool _removingAccount = false;
+  bool _disposed = false;
 
   LocalSignEngine? _engine;
   SignRepository? _repository;
@@ -56,6 +58,7 @@ class HomeController extends ChangeNotifier {
 
   PlayerBoxSnapshot? boxSnapshot;
   bool boxLoading = false;
+  bool autoSyncBox = true;
   String? boxError;
   ({String jsonPath, String mdPath})? lastExportPaths;
 
@@ -74,8 +77,13 @@ class HomeController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(boxServer.stop());
     super.dispose();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> load(SignRepository repo, {String? operationError}) async {
@@ -181,6 +189,27 @@ class HomeController extends ChangeNotifier {
     }
   }
 
+  Future<void> loadBoxPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      autoSyncBox = prefs.getBool(_kAutoSyncBox) ?? true;
+      notifyListeners();
+    } catch (_) {
+      // 读取失败时保持默认开启。
+    }
+  }
+
+  Future<void> setAutoSyncBox(bool enabled) async {
+    autoSyncBox = enabled;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kAutoSyncBox, enabled);
+    } catch (_) {
+      // 偏好保存失败不阻断使用。
+    }
+  }
+
   Future<void> loadCachedBox() async {
     try {
       final cached = await _boxStore.load();
@@ -193,28 +222,33 @@ class HomeController extends ChangeNotifier {
     }
   }
 
-  Future<void> syncBox() async {
+  Future<void> syncBox({bool silent = false}) async {
+    if (_disposed) return;
     final repo = _repository;
     if (repo == null || boxLoading) return;
     boxLoading = true;
-    boxError = null;
-    notifyListeners();
+    if (!silent) boxError = null;
+    _notify();
     try {
       final snapshot = await _boxFetcher.fetchAll(
         repository: repo,
         credentials: _credentials,
       );
+      if (_disposed) return;
       boxSnapshot = snapshot;
+      boxError = null;
       try {
         lastExportPaths = await _boxStore.save(snapshot);
       } catch (_) {
         // 文件保存失败仍保留内存快照供复制和局域网读取。
       }
     } catch (_) {
-      boxError = '同步 Box 失败，请确认网络和账号授权状态';
+      if (!silent && !_disposed) {
+        boxError = '同步失败，请稍后重试';
+      }
     } finally {
       boxLoading = false;
-      notifyListeners();
+      _notify();
     }
   }
 
@@ -251,6 +285,9 @@ class HomeController extends ChangeNotifier {
     } finally {
       running = false;
       await load(repo, operationError: error);
+      if (autoSyncBox && !_disposed) {
+        unawaited(syncBox(silent: true));
+      }
     }
   }
 
@@ -386,6 +423,41 @@ Color authColor(BuildContext context, String state) {
   }
 }
 
+/// 将底层验证结果收成简短人话提示。
+String conciseAuthMessage(String raw) {
+  final String s = raw.trim();
+  if (s.isEmpty) return '授权有效';
+  if (s.contains('授权失效') ||
+      s.contains('重新登录') ||
+      s.contains('授权缺失') ||
+      s.contains('缺少授权') ||
+      s.contains('Cookie 已失效')) {
+    return '授权失效，请重新登录';
+  }
+  if (s.contains('未发现角色') ||
+      s.contains('未读到') ||
+      s.contains('没有返回') ||
+      s.contains('未发现有效角色')) {
+    return '未读到角色';
+  }
+  if (s.contains('可读取角色')) return '授权有效';
+  if (s.contains('账号已删除')) return '账号已删除';
+  if (s.contains('待确认') || s.contains('待处理')) return '请先确认角色';
+  if (s.contains('网络') || s.contains('超时')) return '网络不稳定，请稍后重试';
+  return s.length > 24 ? '${s.substring(0, 24)}…' : s;
+}
+
+bool isAuthFailureMessage(String raw) {
+  final String s = raw.trim();
+  return s.contains('失效') ||
+      s.contains('失败') ||
+      s.contains('未发现') ||
+      s.contains('未读到') ||
+      s.contains('没有返回') ||
+      s.contains('删除') ||
+      s.contains('未确认');
+}
+
 List<String> gameTitlesOf(Account account) {
   final List<String> titles = <String>[];
   for (final String id in account.gameIds) {
@@ -498,16 +570,14 @@ class HomeScreen extends StatelessWidget {
         minute: minute,
       );
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? (enabled
-                    ? '已开启每日 ${_formatTime(hour, minute)} 自动签到'
-                    : '已关闭自动签到计划')
-                : (controller.lastError ?? '保存失败'),
-          ),
-        ),
+      showHoshioriToast(
+        context,
+        ok
+            ? (enabled
+                ? '已开启每日 ${_formatTime(hour, minute)} 自动签到'
+                : '已关闭自动签到')
+            : (controller.lastError ?? '保存失败'),
+        isError: !ok,
       );
     }
   }
@@ -1242,31 +1312,31 @@ class _AccountCard extends StatelessWidget {
       },
     );
     if (confirmed != true || !context.mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
     final bool removed = await controller.removeAccount(account);
-    if (!messenger.mounted) return;
+    if (!context.mounted) return;
     final String message =
         removed ? '已删除 ${account.nickname}' : controller.lastError ?? '未能删除账号';
-    messenger.showSnackBar(SnackBar(content: Text(message)));
+    showHoshioriToast(context, message, isError: !removed);
   }
 
   Future<void> _handleMenu(BuildContext context, String value) async {
-    final messenger = ScaffoldMessenger.of(context);
     switch (value) {
       case 'delete':
         await _confirmDelete(context);
         return;
       case 'checkin':
         await controller.checkinAll(ids: <String>[account.id]);
-        if (!messenger.mounted) return;
-        messenger.showSnackBar(
-          SnackBar(content: Text('已完成「${account.nickname}」签到检查')),
-        );
+        if (!context.mounted) return;
+        showHoshioriToast(context, '已完成签到检查');
         return;
       case 'verify':
         final msg = await controller.verifyAccount(account);
-        if (!messenger.mounted) return;
-        messenger.showSnackBar(SnackBar(content: Text(msg)));
+        if (!context.mounted) return;
+        showHoshioriToast(
+          context,
+          conciseAuthMessage(msg),
+          isError: isAuthFailureMessage(msg),
+        );
         return;
       case 'toggle':
         await controller.toggleAccountEnabled(account);
@@ -1274,9 +1344,8 @@ class _AccountCard extends StatelessWidget {
       case 'relogin':
         final void Function(Account account)? hook = controller.requestRelogin;
         if (hook == null) {
-          messenger.showSnackBar(
-            const SnackBar(content: Text('请从登录入口重新授权该账号')),
-          );
+          if (!context.mounted) return;
+          showHoshioriToast(context, '请重新登录', isError: true);
           return;
         }
         hook(account);
@@ -1388,7 +1457,7 @@ class _AccountCard extends StatelessWidget {
 // 角色 Box 页（供 AI 助手读取）
 // ---------------------------------------------------------------------------
 
-class BoxScreen extends StatelessWidget {
+class BoxScreen extends StatefulWidget {
   const BoxScreen({
     super.key,
     required this.controller,
@@ -1400,12 +1469,28 @@ class BoxScreen extends StatelessWidget {
   final double dockInset;
   final VoidCallback? onAppearance;
 
-  Future<void> _copy(BuildContext context, String label, String text) async {
+  @override
+  State<BoxScreen> createState() => _BoxScreenState();
+}
+
+class _BoxScreenState extends State<BoxScreen> {
+  final Set<String> _selectedGames = <String>{};
+
+  HomeController get controller => widget.controller;
+
+  Future<void> _copy(BuildContext context, String message, String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已复制 $label 到剪贴板')),
-    );
+    showHoshioriToast(context, message);
+  }
+
+  static String _formatUpdated(String raw) {
+    String value = raw.trim();
+    if (value.length >= 16 && value.contains('T')) {
+      value = value.replaceFirst('T', ' ');
+      return value.substring(0, 16);
+    }
+    return value;
   }
 
   @override
@@ -1413,10 +1498,39 @@ class BoxScreen extends StatelessWidget {
     return ListenableBuilder(
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
-        final snapshot = controller.boxSnapshot;
-        final server = controller.boxServer;
-        final scheme = Theme.of(context).colorScheme;
-        final text = Theme.of(context).textTheme;
+        final PlayerBoxSnapshot? snapshot = controller.boxSnapshot;
+        final BoxLocalServer server = controller.boxServer;
+        final ColorScheme scheme = Theme.of(context).colorScheme;
+        final TextTheme text = Theme.of(context).textTheme;
+
+        final List<GameBoxEntry> allEntries =
+            snapshot?.entries ?? const <GameBoxEntry>[];
+        final Map<String, String> games = <String, String>{};
+        for (final entry in allEntries) {
+          games.putIfAbsent(
+            entry.gameId,
+            () => entry.gameTitle.isEmpty ? entry.gameId : entry.gameTitle,
+          );
+        }
+        _selectedGames.removeWhere((String id) => !games.containsKey(id));
+        final bool allSelected = _selectedGames.isEmpty;
+        final List<GameBoxEntry> visibleEntries = allSelected
+            ? allEntries
+            : allEntries
+                .where((entry) => _selectedGames.contains(entry.gameId))
+                .toList();
+        final int gameCount = allSelected
+            ? games.length
+            : _selectedGames.length;
+        final int charCount = visibleEntries.fold<int>(
+          0,
+          (sum, entry) => sum + entry.characters.length,
+        );
+        final String selectionLabel = allSelected
+            ? '全部'
+            : <String>[
+                for (final id in _selectedGames) games[id] ?? id,
+              ].join('、');
 
         return Scaffold(
           backgroundColor: Colors.transparent,
@@ -1425,16 +1539,21 @@ class BoxScreen extends StatelessWidget {
             backgroundColor: Colors.transparent,
             elevation: 0,
             actions: <Widget>[
-              if (onAppearance != null)
+              if (widget.onAppearance != null)
                 IconButton(
-                  onPressed: onAppearance,
+                  onPressed: widget.onAppearance,
                   tooltip: '外观主题',
                   icon: const Icon(Icons.palette_outlined),
                 ),
             ],
           ),
           body: ListView(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 32 + dockInset),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              8,
+              16,
+              32 + widget.dockInset,
+            ),
             children: <Widget>[
               GlassCard(
                 strength: controller.glassStrength,
@@ -1443,12 +1562,15 @@ class BoxScreen extends StatelessWidget {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Icon(Icons.inventory_2_outlined, color: scheme.primary),
+                        Icon(
+                          Icons.inventory_2_outlined,
+                          color: scheme.primary,
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '角色数据',
-                            maxLines: 2,
+                            '角色 Box',
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: text.titleMedium?.copyWith(
                               fontWeight: FontWeight.w600,
@@ -1460,12 +1582,45 @@ class BoxScreen extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       snapshot == null
-                          ? '点击同步从游戏官方读取角色列表，不含登录凭据。'
-                          : '${snapshot.entries.length} 个游戏 · ${snapshot.totalCharacters} 名角色 · ${snapshot.exportedAt}',
+                          ? '点同步读取角色列表，不含登录凭据。'
+                          : '$gameCount 个游戏 · $charCount 名角色 · 最近更新 ${_formatUpdated(snapshot.exportedAt)}',
                       style: text.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
+                        height: 1.4,
                       ),
                     ),
+                    if (games.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: <Widget>[
+                          ChoiceChip(
+                            label: const Text('全部'),
+                            selected: allSelected,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              setState(() => _selectedGames.clear());
+                            },
+                          ),
+                          for (final entry in games.entries)
+                            FilterChip(
+                              label: Text(entry.value),
+                              selected: _selectedGames.contains(entry.key),
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (bool selected) {
+                                setState(() {
+                                  if (selected) {
+                                    _selectedGames.add(entry.key);
+                                  } else {
+                                    _selectedGames.remove(entry.key);
+                                  }
+                                });
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
                     if (controller.boxError != null) ...<Widget>[
                       const SizedBox(height: 8),
                       Text(
@@ -1473,12 +1628,30 @@ class BoxScreen extends StatelessWidget {
                         style: text.bodySmall?.copyWith(color: scheme.error),
                       ),
                     ],
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
                         FilledButton.icon(
+                          onPressed: snapshot == null || visibleEntries.isEmpty
+                              ? null
+                              : () => _copy(
+                                    context,
+                                    allSelected
+                                        ? '已复制全部角色'
+                                        : '已复制 $selectionLabel',
+                                    snapshot.toMarkdown(
+                                      gameIds: allSelected
+                                          ? null
+                                          : _selectedGames,
+                                    ),
+                                  ),
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          label: const Text('复制给 AI'),
+                        ),
+                        OutlinedButton.icon(
                           onPressed: controller.boxLoading
                               ? null
                               : () => controller.syncBox(),
@@ -1490,113 +1663,58 @@ class BoxScreen extends StatelessWidget {
                                     strokeWidth: 2,
                                   ),
                                 )
-                              : const Icon(Icons.sync_rounded),
+                              : const Icon(Icons.sync_rounded, size: 18),
                           label: Text(
                             controller.boxLoading ? '同步中…' : '同步',
                           ),
                         ),
                         OutlinedButton.icon(
-                          onPressed: snapshot == null
+                          onPressed: snapshot == null || visibleEntries.isEmpty
                               ? null
                               : () => _copy(
                                     context,
-                                    '文本摘要',
-                                    snapshot.toMarkdown(),
+                                    '已复制 JSON',
+                                    snapshot.toPrettyJson(
+                                      gameIds: allSelected
+                                          ? null
+                                          : _selectedGames,
+                                    ),
                                   ),
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('复制文本'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: snapshot == null
-                              ? null
-                              : () => _copy(
-                                    context,
-                                    'JSON',
-                                    snapshot.toPrettyJson(),
-                                  ),
-                          icon: const Icon(Icons.data_object_rounded, size: 18),
+                          icon: const Icon(
+                            Icons.data_object_rounded,
+                            size: 18,
+                          ),
                           label: const Text('复制 JSON'),
                         ),
                       ],
                     ),
-                    if (controller.lastExportPaths != null) ...<Widget>[
-                      const SizedBox(height: 10),
-                      Text(
-                        '本地文件：${controller.lastExportPaths!.mdPath}',
-                        style: text.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              GlassCard(
-                strength: controller.glassStrength,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
+                    const Divider(height: 22),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('局域网访问'),
-                      subtitle: const Text('打开后可供同一 Wi-Fi 下的设备读取'),
-                      value: server.isRunning,
-                      onChanged: (enable) async {
-                        final err =
-                            await controller.toggleBoxServer(enable: enable);
-                        if (err != null && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(err)),
-                          );
-                        }
-                      },
+                      dense: true,
+                      title: const Text('自动同步'),
+                      value: controller.autoSyncBox,
+                      onChanged: (bool value) =>
+                          controller.setAutoSyncBox(value),
                     ),
-                    if (server.isRunning) ...<Widget>[
-                      const Divider(height: 16),
-                      _EndpointRow(
-                        label: '文本',
-                        url: server.boxMarkdownUrl,
-                        onCopy: () => _copy(
-                          context,
-                          '文本地址',
-                          server.boxMarkdownUrl,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      _EndpointRow(
-                        label: 'JSON',
-                        url: server.boxJsonUrl,
-                        onCopy: () => _copy(
-                          context,
-                          'JSON 地址',
-                          server.boxJsonUrl,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      _EndpointRow(
-                        label: 'MCP',
-                        url: server.mcpUrl,
-                        onCopy: () => _copy(
-                          context,
-                          'MCP 地址',
-                          server.mcpUrl,
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
               const SizedBox(height: 12),
-              if (snapshot == null || snapshot.entries.isEmpty)
+              if (snapshot == null || allEntries.isEmpty)
                 const _EmptyHint(
                   icon: Icons.inventory_2_outlined,
                   title: '还没有角色数据',
                   subtitle: '绑定账号后点同步即可查看。',
                 )
+              else if (visibleEntries.isEmpty)
+                const _EmptyHint(
+                  icon: Icons.inventory_2_outlined,
+                  title: '所选游戏暂无角色数据',
+                  subtitle: '点「全部」查看其他游戏。',
+                )
               else
-                for (final entry in snapshot.entries)
+                for (final entry in visibleEntries)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: _GameBoxCard(
@@ -1604,6 +1722,96 @@ class BoxScreen extends StatelessWidget {
                       strength: controller.glassStrength,
                     ),
                   ),
+              const SizedBox(height: 4),
+              GlassCard(
+                strength: controller.glassStrength,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Theme(
+                  data: Theme.of(context).copyWith(
+                    dividerColor: Colors.transparent,
+                  ),
+                  child: ExpansionTile(
+                    initiallyExpanded: false,
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 12),
+                    title: Text(
+                      '高级：局域网读取',
+                      style: text.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    children: <Widget>[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('局域网读取'),
+                          subtitle: const Text('同一 Wi-Fi 下的设备可读取'),
+                          value: server.isRunning,
+                          onChanged: (bool enable) async {
+                            final err = await controller.toggleBoxServer(
+                              enable: enable,
+                            );
+                            if (err != null && context.mounted) {
+                              showHoshioriToast(
+                                context,
+                                err,
+                                isError: true,
+                              );
+                            }
+                          },
+                        ),
+                      ),
+                      if (server.isRunning) ...<Widget>[
+                        _EndpointRow(
+                          label: '文本',
+                          url: server.boxMarkdownUrl,
+                          onCopy: () => _copy(
+                            context,
+                            '已复制文本地址',
+                            server.boxMarkdownUrl,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        _EndpointRow(
+                          label: 'JSON',
+                          url: server.boxJsonUrl,
+                          onCopy: () => _copy(
+                            context,
+                            '已复制 JSON 地址',
+                            server.boxJsonUrl,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        _EndpointRow(
+                          label: 'MCP',
+                          url: server.mcpUrl,
+                          onCopy: () => _copy(
+                            context,
+                            '已复制 MCP 地址',
+                            server.mcpUrl,
+                          ),
+                        ),
+                      ],
+                      if (controller.lastExportPaths != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '本地文件：${controller.lastExportPaths!.mdPath}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         );
@@ -1690,8 +1898,16 @@ class _GameBoxCard extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: <Widget>[
+              if (entry.accountNickname.isNotEmpty)
+                GlassChip(
+                  text: entry.accountNickname,
+                  strength: GlassStrength.none,
+                ),
               if (entry.roleUid.isNotEmpty)
-                GlassChip(text: 'UID ${entry.roleUid}', strength: GlassStrength.none),
+                GlassChip(
+                  text: 'UID ${entry.roleUid}',
+                  strength: GlassStrength.none,
+                ),
               if (entry.level != null)
                 GlassChip(text: 'Lv.${entry.level}', strength: GlassStrength.none),
               GlassChip(

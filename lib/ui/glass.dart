@@ -118,6 +118,75 @@ class HoshioriPrismRoot extends StatelessWidget {
   }
 }
 
+/// 统一的悬浮圆角提示，浅色/深色自适应，不贴底边。
+void showHoshioriToast(
+  BuildContext context,
+  String message, {
+  bool isError = false,
+}) {
+  final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  final ThemeData theme = Theme.of(context);
+  final ColorScheme scheme = theme.colorScheme;
+  final bool dark = theme.brightness == Brightness.dark;
+  final Color background = isError
+      ? Color.lerp(
+          scheme.surfaceContainerHigh,
+          scheme.error,
+          dark ? 0.18 : 0.10,
+        )!
+      : scheme.surfaceContainerHigh;
+  final Color border = isError
+      ? scheme.error.withValues(alpha: 0.38)
+      : scheme.outlineVariant;
+  final Color iconColor = isError
+      ? (dark ? const Color(0xFFFF8A80) : const Color(0xFFD70015))
+      : (dark ? const Color(0xFF7BE0B3) : const Color(0xFF1B7F4B));
+
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(
+    SnackBar(
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(milliseconds: 2600),
+      backgroundColor: background,
+      elevation: 0,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      padding: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: border, width: 0.8),
+      ),
+      content: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              isError
+                  ? Icons.error_outline_rounded
+                  : Icons.check_circle_outline_rounded,
+              size: 18,
+              color: iconColor,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontSize: 13,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 /// 列表卡片使用的克制静态表面，避免每行卡片单独分配着色器。
 class GlassCard extends StatelessWidget {
   const GlassCard({

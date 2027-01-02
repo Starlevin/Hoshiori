@@ -92,7 +92,7 @@ abstract final class LoginPlatforms {
       cookieNames: _miyousheCookies,
       storageKeys: [],
       mode: LoginMode.webSession,
-      note: '在官方账号页登录后，本机读取会话并加密保存；原神与崩铁、绝区零请分别绑定两个账号。',
+      note: '登录后自动保存会话；要加第二个号点右上角“换号”。',
       userAgent: UserAgent.mobile,
     ),
     LoginPlatform(

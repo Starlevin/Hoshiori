@@ -8,6 +8,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/update_service.dart';
 import 'data/game_catalog.dart';
 import 'data/models.dart';
 import 'data/sign_engine.dart';
@@ -272,9 +273,17 @@ class _HoshioriAppState extends State<HoshioriApp> {
   void initState() {
     super.initState();
     _restoreAppearance();
-    _controller.load(_repository);
+    unawaited(_bootstrap());
+  }
+
+  Future<void> _bootstrap() async {
+    await _controller.load(_repository);
     unawaited(_controller.loadSchedulePreferences());
-    unawaited(_controller.loadCachedBox());
+    await _controller.loadCachedBox();
+    await _controller.loadBoxPreferences();
+    if (_controller.autoSyncBox) {
+      unawaited(_controller.syncBox(silent: true));
+    }
     unawaited(_controller.initUpdates());
   }
 
@@ -524,7 +533,7 @@ class _RootShellState extends State<_RootShell> {
           MaterialPageRoute<Map<String, dynamic>>(
             fullscreenDialog: true,
             builder: (BuildContext routeContext) =>
-                LoginPage(platform: platform),
+                LoginPage(platform: platform, clearSession: true),
           ),
         );
     if (credentials == null || !mounted) return;
@@ -537,10 +546,17 @@ class _RootShellState extends State<_RootShell> {
       );
       final msg = await widget.controller.verifyAccount(account);
       if (!mounted) return;
-      _snack('已更新「${account.nickname}」授权：$msg');
+      showHoshioriToast(
+        context,
+        '已重新登录 ${account.nickname} · ${conciseAuthMessage(msg)}',
+        isError: isAuthFailureMessage(msg),
+      );
+      if (widget.controller.autoSyncBox) {
+        unawaited(widget.controller.syncBox(silent: true));
+      }
     } catch (_) {
       if (!mounted) return;
-      _snack('更新授权失败，请重试');
+      showHoshioriToast(context, '重新登录失败，请重试', isError: true);
     } finally {
       if (mounted) setState(() => _loginBusy = false);
     }
@@ -552,11 +568,68 @@ class _RootShellState extends State<_RootShell> {
           MaterialPageRoute<Map<String, dynamic>>(
             fullscreenDialog: true,
             builder: (BuildContext routeContext) =>
-                LoginPage(platform: platform),
+                LoginPage(platform: platform, clearSession: true),
           ),
         );
     if (credentials == null || !mounted) return;
     await _persistSession(platform, credentials);
+  }
+
+  static String _miyousheAccountId(Map<String, dynamic> credentials) {
+    final String stuid = credentials['stuid']?.toString().trim() ?? '';
+    if (stuid.isNotEmpty) return stuid;
+    final String cookie = credentials['cookie']?.toString() ?? '';
+    final Map<String, String> jar = CookieJar.parse(cookie, const <String>[
+      'account_id_v2',
+      'account_id',
+      'ltuid_v2',
+      'ltuid',
+    ]);
+    return CookieJar.pick(jar, const <String>[
+      'account_id_v2',
+      'account_id',
+      'ltuid_v2',
+      'ltuid',
+    ]);
+  }
+
+  static String _credentialIdentity(
+    String provider,
+    Map<String, dynamic> credentials,
+  ) {
+    switch (provider) {
+      case 'miyoushe':
+        return _miyousheAccountId(credentials);
+      case 'skland':
+        return credentials['cred']?.toString().trim() ?? '';
+      case 'kurobbs':
+        return credentials['token']?.toString().trim() ?? '';
+      case 'tagged':
+        return credentials['uid']?.toString().trim() ?? '';
+      default:
+        return '';
+    }
+  }
+
+  Future<bool> _isDuplicateAccount(
+    LoginPlatform platform,
+    Map<String, dynamic> credentials,
+  ) async {
+    final String identity = _credentialIdentity(platform.id, credentials);
+    if (identity.isEmpty) return false;
+    final SecureStore store = SecureStore();
+    for (final Account account in widget.controller.accounts) {
+      if (account.provider != platform.id) continue;
+      try {
+        final Map<String, dynamic> existing =
+            GameCatalog.scope(account.provider, account.gameIds, await store.read(account.id));
+        final String other = _credentialIdentity(platform.id, existing);
+        if (other.isNotEmpty && other == identity) return true;
+      } catch (_) {
+        // 已有账号凭据读取失败时跳过比对。
+      }
+    }
+    return false;
   }
 
   Future<void> _persistSession(
@@ -564,13 +637,56 @@ class _RootShellState extends State<_RootShell> {
     Map<String, dynamic> credentials,
   ) async {
     setState(() => _loginBusy = true);
-    final int existing = widget.controller.accounts
-        .where((Account account) => account.provider == platform.id)
-        .length;
-    final String nickname = existing == 0
-        ? platform.title
-        : '${platform.title} ${existing + 1}';
     try {
+      if (await _isDuplicateAccount(platform, credentials)) {
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (BuildContext dialogContext) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              title: const Text('这个账号已经绑定过了'),
+              content: const Text('如需添加第二个号，请点登录页右上角“换号”后登录。'),
+              actions: <Widget>[
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('知道了'),
+                ),
+              ],
+            );
+          },
+        );
+        return;
+      }
+
+      final List<Account> sameProvider = widget.controller.accounts
+          .where((Account account) => account.provider == platform.id)
+          .toList();
+      String nickname;
+      if (platform.id == 'miyoushe') {
+        final String uid = _miyousheAccountId(credentials);
+        final String suffix = uid.length > 6
+            ? uid.substring(uid.length - 6)
+            : uid;
+        nickname = suffix.isEmpty ? platform.title : '${platform.title} · $suffix';
+      } else {
+        nickname = sameProvider.isEmpty
+            ? platform.title
+            : '${platform.title} ${sameProvider.length + 1}';
+      }
+      final Set<String> usedNames = widget.controller.accounts
+          .map((Account account) => account.nickname)
+          .toSet();
+      if (usedNames.contains(nickname)) {
+        int seq = 2;
+        while (usedNames.contains('$nickname $seq')) {
+          seq++;
+        }
+        nickname = '$nickname $seq';
+      }
+
       final defaultGames = GameCatalog.idsFor(platform.id);
       final newId = await LocalSignEngine.addAccount(
         widget.repository,
@@ -584,18 +700,20 @@ class _RootShellState extends State<_RootShell> {
       final verifyMsg = await engine.verify(newId);
       await widget.controller.load(widget.repository);
       if (!mounted) return;
-      _snack('已添加账号：$nickname（$verifyMsg）');
+      showHoshioriToast(
+        context,
+        '已添加 $nickname · ${conciseAuthMessage(verifyMsg)}',
+        isError: isAuthFailureMessage(verifyMsg),
+      );
+      if (widget.controller.autoSyncBox) {
+        unawaited(widget.controller.syncBox(silent: true));
+      }
     } catch (_) {
       if (!mounted) return;
-      _snack('保存登录失败，请稍后重试');
+      showHoshioriToast(context, '保存登录失败，请稍后重试', isError: true);
     } finally {
       if (mounted) setState(() => _loginBusy = false);
     }
-  }
-
-  void _snack(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
   }
 }
 
@@ -819,16 +937,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                               : () async {
                                   final r = await c.checkForUpdates();
                                   if (!ctx.mounted) return;
-                                  ScaffoldMessenger.of(ctx).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        r.message.isNotEmpty
-                                            ? r.message
-                                            : (r.hasUpdate
-                                                ? '发现新版本 ${r.release!.tagName}'
-                                                : '已是最新版本'),
-                                      ),
-                                    ),
+                                  showHoshioriToast(
+                                    ctx,
+                                    r.message.isNotEmpty
+                                        ? r.message
+                                        : (r.hasUpdate
+                                            ? '发现新版本 ${r.release!.tagName}'
+                                            : '已是最新版本'),
+                                    isError: r.status == UpdateStatus.failed,
                                   );
                                 },
                           child: Text(c.checkingUpdate ? '检查中…' : '检查更新'),
@@ -983,9 +1099,14 @@ class _SeedDot extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.platform});
+  const LoginPage({
+    super.key,
+    required this.platform,
+    this.clearSession = true,
+  });
 
   final LoginPlatform platform;
+  final bool clearSession;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -995,19 +1116,120 @@ class _LoginPageState extends State<LoginPage> {
   InAppWebViewController? _webView;
   bool _busy = false;
   bool _finished = false;
+  bool _ready = false;
+  bool _allowHarvest = false;
+  bool _needsStorageClear = false;
   String? _error;
 
   LoginPlatform get _platform => widget.platform;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.clearSession) {
+      _needsStorageClear = true;
+      unawaited(_prepareFreshSession());
+    } else {
+      _ready = true;
+      _allowHarvest = true;
+    }
+  }
+
+  Future<void> _prepareFreshSession() async {
+    try {
+      await CookieManager.instance().deleteAllCookies();
+    } catch (_) {
+      // 清理失败时仍继续，但不会在清理完成前自动抓取。
+    }
+    if (!mounted) return;
+    setState(() => _ready = true);
+  }
+
+  Future<void> _switchAccount() async {
+    if (_busy) return;
+    setState(() {
+      _finished = false;
+      _error = null;
+      _allowHarvest = false;
+      _busy = true;
+    });
+    try {
+      await CookieManager.instance().deleteAllCookies();
+      final InAppWebViewController? controller = _webView;
+      if (controller != null) {
+        try {
+          await controller.evaluateJavascript(
+            source: 'window.localStorage.clear(); window.sessionStorage.clear();',
+          );
+        } catch (_) {}
+        try {
+          await InAppWebViewController.clearAllCache();
+        } catch (_) {}
+        _needsStorageClear = false;
+        if (!mounted) return;
+        setState(() {
+          _allowHarvest = true;
+          _error = null;
+          _busy = false;
+        });
+        await controller.loadUrl(
+          urlRequest: URLRequest(url: WebUri(_platform.startUrl)),
+        );
+      } else {
+        _needsStorageClear = true;
+        if (!mounted) return;
+        setState(() {
+          _ready = false;
+          _error = null;
+          _busy = false;
+        });
+        await _prepareFreshSession();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = '换号失败，请重试';
+        _busy = false;
+      });
+    }
+  }
+
+  Future<void> _clearStorageThenReload(
+    InAppWebViewController controller,
+  ) async {
+    try {
+      await controller.evaluateJavascript(
+        source: 'window.localStorage.clear(); window.sessionStorage.clear();',
+      );
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _allowHarvest = true);
+    await controller.loadUrl(
+      urlRequest: URLRequest(url: WebUri(_platform.startUrl)),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
+    final bool dark = Theme.of(context).brightness == Brightness.dark;
+    final bool hasError = _error != null;
+    final Color hintBackground = hasError
+        ? Color.lerp(scheme.surfaceContainerLow, scheme.error, dark ? 0.18 : 0.10)!
+        : scheme.surfaceContainerHigh;
+    final Color hintBorder = hasError
+        ? scheme.error.withValues(alpha: 0.38)
+        : scheme.outlineVariant;
 
     return Scaffold(
       appBar: AppBar(
         title: Text('${_platform.title} 登录'),
         actions: <Widget>[
+          TextButton(
+            onPressed: _busy ? null : _switchAccount,
+            child: const Text('换号'),
+          ),
           TextButton(
             onPressed: _busy ? null : () => _harvest(manual: true),
             child: const Text('完成'),
@@ -1016,69 +1238,109 @@ class _LoginPageState extends State<LoginPage> {
       ),
       body: Column(
         children: <Widget>[
-          Container(
-            width: double.infinity,
-            color: scheme.surfaceContainerHigh,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  _error == null
-                      ? Icons.lock_outline_rounded
-                      : Icons.error_outline_rounded,
-                  size: 16,
-                  color: _error == null
-                      ? scheme.onSurfaceVariant
-                      : scheme.error,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _error ?? _platform.note,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: text.bodySmall?.copyWith(
-                      color: _error == null
-                          ? scheme.onSurfaceVariant
-                          : scheme.error,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: hintBackground,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: hintBorder, width: 0.8),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    hasError
+                        ? Icons.error_outline_rounded
+                        : Icons.lock_outline_rounded,
+                    size: 16,
+                    color: hasError
+                        ? (dark
+                            ? const Color(0xFFFF8A80)
+                            : const Color(0xFFD70015))
+                        : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _error ?? _platform.note,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(
+                        color: hasError
+                            ? (dark
+                                ? const Color(0xFFFFB4AB)
+                                : const Color(0xFFB3261E))
+                            : scheme.onSurfaceVariant,
+                        height: 1.35,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-          if (_busy) const LinearProgressIndicator(minHeight: 2),
+          if (_busy || !_ready)
+            const LinearProgressIndicator(minHeight: 2),
           Expanded(
-            child: InAppWebView(
-              initialUrlRequest: URLRequest(url: WebUri(_platform.startUrl)),
-              initialSettings: InAppWebViewSettings(
-                javaScriptEnabled: true,
-                domStorageEnabled: true,
-                thirdPartyCookiesEnabled: true,
-                mediaPlaybackRequiresUserGesture: false,
-                userAgent: _platform.userAgent == UserAgent.desktop
-                    ? LoginPlatforms.desktopUserAgent
-                    : '',
-              ),
-              onWebViewCreated: (InAppWebViewController controller) {
-                _webView = controller;
-              },
-              onLoadStop: (InAppWebViewController controller, WebUri? url) {
-                _webView = controller;
-                _harvest(manual: false);
-              },
-              shouldOverrideUrlLoading:
-                  (
-                    InAppWebViewController controller,
-                    NavigationAction action,
-                  ) async {
-                    final String? url = action.request.url?.toString();
-                    if (url != null && url.startsWith('http://')) {
-                      return NavigationActionPolicy.CANCEL;
-                    }
-                    return NavigationActionPolicy.ALLOW;
-                  },
-            ),
+            child: !_ready
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        const CircularProgressIndicator(strokeWidth: 2.5),
+                        const SizedBox(height: 12),
+                        Text(
+                          '正在清理登录状态…',
+                          style: text.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : InAppWebView(
+                    initialUrlRequest: URLRequest(
+                      url: WebUri(_platform.startUrl),
+                    ),
+                    initialSettings: InAppWebViewSettings(
+                      javaScriptEnabled: true,
+                      domStorageEnabled: true,
+                      thirdPartyCookiesEnabled: true,
+                      mediaPlaybackRequiresUserGesture: false,
+                      userAgent: _platform.userAgent == UserAgent.desktop
+                          ? LoginPlatforms.desktopUserAgent
+                          : '',
+                    ),
+                    onWebViewCreated: (InAppWebViewController controller) {
+                      _webView = controller;
+                    },
+                    onLoadStop: (
+                      InAppWebViewController controller,
+                      WebUri? url,
+                    ) async {
+                      _webView = controller;
+                      if (_needsStorageClear) {
+                        _needsStorageClear = false;
+                        await _clearStorageThenReload(controller);
+                        return;
+                      }
+                      if (!_allowHarvest) return;
+                      unawaited(_harvest(manual: false));
+                    },
+                    shouldOverrideUrlLoading:
+                        (
+                          InAppWebViewController controller,
+                          NavigationAction action,
+                        ) async {
+                          final String? url = action.request.url?.toString();
+                          if (url != null && url.startsWith('http://')) {
+                            return NavigationActionPolicy.CANCEL;
+                          }
+                          return NavigationActionPolicy.ALLOW;
+                        },
+                  ),
           ),
         ],
       ),

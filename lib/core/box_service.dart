@@ -228,44 +228,88 @@ class PlayerBoxSnapshot {
   int get totalCharacters =>
       entries.fold<int>(0, (sum, entry) => sum + entry.characters.length);
 
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'schema_version': schemaVersion,
-        'app': 'Hoshiori',
-        'app_version': appVersion,
-        'exported_at': exportedAt,
-        'day': day,
-        'privacy': '不含登录凭据',
-        'game_count': entries.length,
-        'total_characters': totalCharacters,
-        'games': entries.map((e) => e.toJson()).toList(),
-      };
+  List<GameBoxEntry> filteredEntries({
+    Set<String>? gameIds,
+    String? accountId,
+  }) {
+    return entries.where((entry) {
+      if (gameIds != null &&
+          gameIds.isNotEmpty &&
+          !gameIds.contains(entry.gameId)) {
+        return false;
+      }
+      if (accountId != null &&
+          accountId.isNotEmpty &&
+          entry.accountId != accountId) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
 
-  String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
+  Map<String, dynamic> toJson({Set<String>? gameIds, String? accountId}) {
+    final selected = filteredEntries(gameIds: gameIds, accountId: accountId);
+    final total =
+        selected.fold<int>(0, (sum, entry) => sum + entry.characters.length);
+    return <String, dynamic>{
+      'schema_version': schemaVersion,
+      'app': 'Hoshiori',
+      'app_version': appVersion,
+      'exported_at': exportedAt,
+      'day': day,
+      'privacy': '不含登录凭据',
+      'game_count': selected.length,
+      'total_characters': total,
+      'games': selected.map((e) => e.toJson()).toList(),
+    };
+  }
 
-  /// 生成简洁的角色清单 Markdown。
-  String toMarkdown() {
+  String toPrettyJson({Set<String>? gameIds, String? accountId}) =>
+      const JsonEncoder.withIndent('  ').convert(
+        toJson(gameIds: gameIds, accountId: accountId),
+      );
+
+  /// 生成简洁干净的角色清单，适合直接粘贴给任何 AI 对话框。
+  String toMarkdown({Set<String>? gameIds, String? accountId}) {
+    final selected = filteredEntries(gameIds: gameIds, accountId: accountId);
     final buf = StringBuffer();
     buf.writeln('# 角色 Box');
     buf.writeln('更新时间：$exportedAt');
     buf.writeln();
 
-    if (entries.isEmpty) {
+    if (selected.isEmpty) {
       buf.writeln('暂无角色数据。');
       return buf.toString();
     }
 
-    for (final entry in entries) {
-      buf.writeln('## ${entry.gameTitle} · ${entry.roleName}');
+    final gameCount = selected.map((e) => e.gameId).toSet().length;
+    final charCount =
+        selected.fold<int>(0, (sum, e) => sum + e.characters.length);
+    buf.writeln('共 $gameCount 个游戏 · $charCount 名角色');
+    buf.writeln();
+
+    for (final entry in selected) {
+      final title = StringBuffer(entry.gameTitle);
+      if (entry.roleName.isNotEmpty) {
+        title.write(' · ${entry.roleName}');
+      }
+      if (entry.roleUid.isNotEmpty) {
+        title.write('（UID ${entry.roleUid}）');
+      }
+      buf.writeln('## $title');
       final meta = <String>[
-        if (entry.roleUid.isNotEmpty) 'UID ${entry.roleUid}',
         if (entry.region.isNotEmpty) entry.region,
-        if (entry.level != null) 'Lv.${entry.level}',
+        if (entry.level != null) '等级 ${entry.level}',
         '今日${_checkinLabel(entry.todayCheckinStatus)}',
       ];
       buf.writeln(meta.join(' · '));
+      if (entry.accountNickname.isNotEmpty) {
+        buf.writeln('账号：${entry.accountNickname}');
+      }
       if (entry.characters.isEmpty) {
-        buf.writeln('未获取到角色列表');
+        buf.writeln('- 暂未读取到角色列表');
       } else {
+        buf.writeln('角色：${entry.characters.length} 名');
         final sorted = List<BoxCharacter>.from(entry.characters)
           ..sort((a, b) {
             final r = (b.rarity ?? 0).compareTo(a.rarity ?? 0);
@@ -275,13 +319,14 @@ class PlayerBoxSnapshot {
         for (final c in sorted) {
           final tags = <String>[
             if (c.rarity != null) '${c.rarity}★',
-            if (c.level != null) 'Lv.${c.level}',
-            if (c.rank != null) '阶${c.rank}',
+            if (c.level != null) '等级 ${c.level}',
+            if (c.rank != null) '阶 ${c.rank}',
             if (c.element != null && c.element!.isNotEmpty) c.element!,
             if (c.profession != null && c.profession!.isNotEmpty) c.profession!,
           ];
           buf.writeln(
-              '- ${c.name}${tags.isEmpty ? '' : '（${tags.join(' · ')}）'}');
+            '- ${c.name}${tags.isEmpty ? '' : '（${tags.join(' · ')}）'}',
+          );
         }
       }
       buf.writeln();
