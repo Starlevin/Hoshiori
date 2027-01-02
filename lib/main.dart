@@ -32,21 +32,22 @@ class AppearanceState {
     this.themeMode = AppThemeMode.system,
     this.pureBlack = false,
     this.seedColor = defaultSeedColor,
-    this.colorStyle = 'vivid',
+    this.colorStyle = 'neutral',
     this.glassStrength = GlassStrength.standard,
     this.textScale = 1.0,
   });
 
-  static const int defaultSeedColor = 0xFF5B8DEF;
+  static const int defaultSeedColor = 0xFF1C1C1E;
   static const List<String> colorStyles = <String>[
-    'vivid',
-    'tinted',
+    'neutral',
     'soft',
-    'monochrome',
+    'tinted',
+    'vivid',
   ];
   static const double minTextScale = 0.85;
   static const double maxTextScale = 1.4;
 
+  static const String _kThemeCatalogVersion = 'appearance.theme_catalog_version';
   static const String _kThemeMode = 'appearance.theme_mode';
   static const String _kPureBlack = 'appearance.pure_black';
   static const String _kSeedColor = 'appearance.seed_color';
@@ -83,8 +84,9 @@ class AppearanceState {
   Color get effectiveSeed {
     final Color base = Color(seedColor);
     switch (colorStyle) {
+      case 'neutral':
       case 'monochrome':
-        return const Color(0xFF5F6368);
+        return const Color(0xFF1C1C1E);
       case 'tinted':
         return Color.lerp(base, const Color(0xFF8A8F98), 0.22) ?? base;
       case 'soft':
@@ -108,7 +110,17 @@ class AppearanceState {
         orElse: () => GlassStrength.standard,
       );
       final String rawStyle = prefs.getString(_kColorStyle) ?? '';
-      final String style = colorStyles.contains(rawStyle) ? rawStyle : 'vivid';
+      final int catalogVersion = prefs.getInt(_kThemeCatalogVersion) ?? 0;
+      final int storedSeed = prefs.getInt(_kSeedColor) ?? defaultSeedColor;
+      final bool wasOldBlue = catalogVersion < 1 &&
+          (rawStyle.isEmpty || rawStyle == 'vivid') &&
+          storedSeed == 0xFF5B8DEF;
+      final String style = wasOldBlue
+          ? 'neutral'
+          : (colorStyles.contains(rawStyle)
+              ? rawStyle
+              : (rawStyle == 'monochrome' ? 'neutral' : 'neutral'));
+      final int seed = wasOldBlue ? defaultSeedColor : storedSeed;
       final double scale = (prefs.getDouble(_kTextScale) ?? 1.0).clamp(
         minTextScale,
         maxTextScale,
@@ -116,7 +128,7 @@ class AppearanceState {
       return AppearanceState(
         themeMode: mode,
         pureBlack: prefs.getBool(_kPureBlack) ?? false,
-        seedColor: prefs.getInt(_kSeedColor) ?? defaultSeedColor,
+        seedColor: seed,
         colorStyle: style,
         glassStrength: strength,
         textScale: scale,
@@ -129,6 +141,7 @@ class AppearanceState {
   Future<void> save() async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_kThemeCatalogVersion, 1);
       await prefs.setString(_kThemeMode, themeMode.name);
       await prefs.setBool(_kPureBlack, pureBlack);
       await prefs.setInt(_kSeedColor, seedColor);
@@ -153,29 +166,80 @@ ThemeMode _materialThemeMode(AppThemeMode mode) {
 }
 
 ThemeData _buildTheme(AppearanceState appearance, Brightness brightness) {
-  ColorScheme scheme = ColorScheme.fromSeed(
-    seedColor: appearance.effectiveSeed,
-    brightness: brightness,
-  );
+  final bool dark = brightness == Brightness.dark;
+  final bool pureBlack = appearance.pureBlack && dark;
+  final bool neutral =
+      appearance.colorStyle == 'neutral' || appearance.colorStyle == 'monochrome';
 
-  final bool pureBlack = appearance.pureBlack && brightness == Brightness.dark;
-  if (pureBlack) {
+  final Color pageBg = pureBlack
+      ? Colors.black
+      : (dark ? const Color(0xFF0E0E10) : const Color(0xFFF4F5F7));
+  final Color cardBg = pureBlack
+      ? const Color(0xFF121214)
+      : (dark ? const Color(0xFF1C1C1E) : Colors.white);
+
+  ColorScheme scheme;
+  if (neutral) {
+    scheme = dark
+        ? ColorScheme.dark(
+            primary: const Color(0xFFF2F2F4),
+            onPrimary: const Color(0xFF141416),
+            primaryContainer: const Color(0xFF2C2C2E),
+            onPrimaryContainer: const Color(0xFFF5F5F7),
+            secondary: const Color(0xFFD1D1D6),
+            onSecondary: const Color(0xFF141416),
+            surface: pageBg,
+            onSurface: const Color(0xFFF5F5F7),
+            onSurfaceVariant: const Color(0xFF8E8E93),
+            surfaceContainerLowest: cardBg,
+            surfaceContainerLow: const Color(0xFF161618),
+            surfaceContainer: cardBg,
+            surfaceContainerHigh: const Color(0xFF242426),
+            surfaceContainerHighest: const Color(0xFF2C2C2E),
+            outline: const Color(0xFF48484A),
+            outlineVariant: const Color(0xFF2C2C2E),
+            error: const Color(0xFFFF6961),
+            onError: Colors.black,
+          )
+        : ColorScheme.light(
+            primary: const Color(0xFF1C1C1E),
+            onPrimary: Colors.white,
+            primaryContainer: const Color(0xFFEEEEF0),
+            onPrimaryContainer: const Color(0xFF141416),
+            secondary: const Color(0xFF3A3A3C),
+            onSecondary: Colors.white,
+            surface: pageBg,
+            onSurface: const Color(0xFF141416),
+            onSurfaceVariant: const Color(0xFF6E6E73),
+            surfaceContainerLowest: cardBg,
+            surfaceContainerLow: const Color(0xFFF7F7F9),
+            surfaceContainer: cardBg,
+            surfaceContainerHigh: const Color(0xFFEEEEF1),
+            surfaceContainerHighest: const Color(0xFFE5E5EA),
+            outline: const Color(0xFFC7C7CC),
+            outlineVariant: const Color(0xFFE6E6EB),
+            error: const Color(0xFFD70015),
+            onError: Colors.white,
+          );
+  } else {
+    scheme = ColorScheme.fromSeed(
+      seedColor: appearance.effectiveSeed,
+      brightness: brightness,
+    );
     scheme = scheme.copyWith(
-      surface: Colors.black,
-      surfaceDim: Colors.black,
-      surfaceContainerLowest: Colors.black,
-      surfaceContainerLow: const Color(0xFF0B0B0B),
-      surfaceContainer: const Color(0xFF111111),
-      surfaceContainerHigh: const Color(0xFF181818),
-      surfaceContainerHighest: const Color(0xFF202020),
-      onSurface: Colors.white,
+      surface: pageBg,
+      surfaceContainerLowest: cardBg,
+      surfaceContainer: cardBg,
+      surfaceContainerHigh: dark ? const Color(0xFF242426) : const Color(0xFFEEEEF1),
+      surfaceContainerHighest: dark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
+      outlineVariant: dark ? const Color(0xFF2C2C2E) : const Color(0xFFE6E6EB),
     );
   }
 
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    scaffoldBackgroundColor: pureBlack ? Colors.black : scheme.surface,
+    scaffoldBackgroundColor: pageBg,
     appBarTheme: AppBarTheme(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -183,6 +247,7 @@ ThemeData _buildTheme(AppearanceState appearance, Brightness brightness) {
       centerTitle: false,
       foregroundColor: scheme.onSurface,
     ),
+    dividerColor: scheme.outlineVariant,
   );
 }
 
@@ -210,6 +275,7 @@ class _HoshioriAppState extends State<HoshioriApp> {
     _controller.load(_repository);
     unawaited(_controller.loadSchedulePreferences());
     unawaited(_controller.loadCachedBox());
+    unawaited(_controller.initUpdates());
   }
 
   @override
@@ -236,7 +302,7 @@ class _HoshioriAppState extends State<HoshioriApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '星栞 Hoshiori',
+      title: '星栞',
       debugShowCheckedModeBanner: false,
       theme: _buildTheme(_appearance, Brightness.light),
       darkTheme: _buildTheme(_appearance, Brightness.dark),
@@ -398,6 +464,7 @@ class _RootShellState extends State<_RootShell> {
       builder: (BuildContext dialogContext) {
         return _SettingsDialog(
           initial: widget.appearance,
+          controller: widget.controller,
           onChanged: widget.onAppearanceChanged,
         );
       },
@@ -537,6 +604,7 @@ class _RootShellState extends State<_RootShell> {
 // ---------------------------------------------------------------------------
 
 const List<int> _seedPresets = <int>[
+  0xFF1C1C1E,
   0xFF5B8DEF,
   0xFF7C4DFF,
   0xFFEC4899,
@@ -547,9 +615,14 @@ const List<int> _seedPresets = <int>[
 ];
 
 class _SettingsDialog extends StatefulWidget {
-  const _SettingsDialog({required this.initial, required this.onChanged});
+  const _SettingsDialog({
+    required this.initial,
+    required this.controller,
+    required this.onChanged,
+  });
 
   final AppearanceState initial;
+  final HomeController controller;
   final ValueChanged<AppearanceState> onChanged;
 
   @override
@@ -656,7 +729,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               ],
             ),
             const SizedBox(height: 16),
-            const _SectionLabel('界面材质（prism_ui 液态玻璃）'),
+            const _SectionLabel('界面材质'),
             const SizedBox(height: 8),
             SizedBox(
               width: double.infinity,
@@ -684,7 +757,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             ),
             const SizedBox(height: 8),
             Text(
-              '标准 / 增强使用 FlClash 同款 prism_ui 液态玻璃着色器与悬浮 Dock 透镜。简洁、深色纯黑、高对比或设备不支持时自动回退为实底。',
+              '纯黑、高对比或不支持的设备上会换成实色。',
               style: text.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
                 height: 1.4,
@@ -717,6 +790,65 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                       AppearanceState.maxTextScale,
                     ),
                   ),
+                );
+              },
+            ),
+            const Divider(height: 20),
+            const _SectionLabel('版本与更新'),
+            const SizedBox(height: 4),
+            ListenableBuilder(
+              listenable: widget.controller,
+              builder: (BuildContext ctx, Widget? _) {
+                final c = widget.controller;
+                final msg = c.latestUpdate?.message ?? '';
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('自动检查更新'),
+                      subtitle: Text('当前版本 ${c.appVersion}'),
+                      value: c.autoCheckUpdate,
+                      onChanged: (v) => c.setAutoCheckUpdate(v),
+                    ),
+                    Row(
+                      children: <Widget>[
+                        OutlinedButton(
+                          onPressed: c.checkingUpdate
+                              ? null
+                              : () async {
+                                  final r = await c.checkForUpdates();
+                                  if (!ctx.mounted) return;
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        r.message.isNotEmpty
+                                            ? r.message
+                                            : (r.hasUpdate
+                                                ? '发现新版本 ${r.release!.tagName}'
+                                                : '已是最新版本'),
+                                      ),
+                                    ),
+                                  );
+                                },
+                          child: Text(c.checkingUpdate ? '检查中…' : '检查更新'),
+                        ),
+                        if (msg.isNotEmpty) ...<Widget>[
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              msg,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
                 );
               },
             ),
@@ -783,12 +915,13 @@ class _SettingsDialogState extends State<_SettingsDialog> {
 
 String _styleLabel(String style) {
   switch (style) {
-    case 'tinted':
-      return '柔和染色';
-    case 'soft':
-      return '淡雅';
+    case 'neutral':
     case 'monochrome':
       return '黑白';
+    case 'tinted':
+      return '柔和';
+    case 'soft':
+      return '淡雅';
     default:
       return '鲜明';
   }

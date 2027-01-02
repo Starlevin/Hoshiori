@@ -42,6 +42,7 @@ prism.ColorStyle prismColorStyleOf(String style) {
       return prism.ColorStyle.vivid;
     case 'tinted':
       return prism.ColorStyle.tinted;
+    case 'neutral':
     case 'monochrome':
       return prism.ColorStyle.monochrome;
     case 'soft':
@@ -124,7 +125,7 @@ class GlassCard extends StatelessWidget {
     required this.child,
     this.strength = GlassStrength.standard,
     this.padding = const EdgeInsets.all(16),
-    this.borderRadius = 20,
+    this.borderRadius = 22,
     this.onTap,
   });
 
@@ -138,13 +139,17 @@ class GlassCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final BorderRadius radius = BorderRadius.circular(borderRadius);
+    final Color fill = scheme.surfaceContainerLowest;
+    final Color border = strength == GlassStrength.ultra
+        ? scheme.outline.withValues(alpha: 0.42)
+        : scheme.outlineVariant;
 
     return Material(
-      color: strength.surfaceColor(scheme),
+      color: fill,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: radius,
-        side: BorderSide(color: strength.borderColor(scheme)),
+        side: BorderSide(color: border, width: strength == GlassStrength.none ? 0.5 : 0.75),
       ),
       child: InkWell(
         onTap: onTap,

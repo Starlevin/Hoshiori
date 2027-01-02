@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/box_service.dart';
 import '../core/scheduler.dart';
+import '../core/update_service.dart';
 import '../data/game_catalog.dart';
 import '../data/models.dart';
 import '../data/sign_engine.dart';
@@ -19,10 +20,12 @@ class HomeController extends ChangeNotifier {
     SecureStore? credentials,
     BoxFetcher? boxFetcher,
     BoxStore? boxStore,
+    UpdateService? updateService,
   })  : _engine = engine,
         _credentials = credentials ?? engine?.credentials ?? SecureStore(),
         _boxFetcher = boxFetcher ?? BoxFetcher(),
-        _boxStore = boxStore ?? BoxStore() {
+        _boxStore = boxStore ?? BoxStore(),
+        updateService = updateService ?? UpdateService() {
     boxServer = BoxLocalServer(snapshotProvider: () => boxSnapshot);
   }
 
@@ -33,6 +36,7 @@ class HomeController extends ChangeNotifier {
   final SecureStore _credentials;
   final BoxFetcher _boxFetcher;
   final BoxStore _boxStore;
+  final UpdateService updateService;
   late final BoxLocalServer boxServer;
 
   bool _removingAccount = false;
@@ -54,6 +58,11 @@ class HomeController extends ChangeNotifier {
   bool boxLoading = false;
   String? boxError;
   ({String jsonPath, String mdPath})? lastExportPaths;
+
+  String appVersion = UpdaterBridge.fallbackVersion;
+  bool autoCheckUpdate = true;
+  bool checkingUpdate = false;
+  UpdateCheckResult? latestUpdate;
 
   /// 最近一次面向用户的错误提示，下次成功加载时清除。
   String? lastError;
@@ -133,6 +142,42 @@ class HomeController extends ChangeNotifier {
       lastError = '未能更新自动签到计划，请稍后重试';
       notifyListeners();
       return false;
+    }
+  }
+
+  Future<void> initUpdates() async {
+    appVersion = await updateService.currentVersion();
+    autoCheckUpdate = await updateService.isAutoCheckEnabled();
+    notifyListeners();
+    if (autoCheckUpdate) {
+      await checkForUpdates(automatic: true);
+    }
+  }
+
+  Future<void> setAutoCheckUpdate(bool enabled) async {
+    autoCheckUpdate = enabled;
+    notifyListeners();
+    await updateService.setAutoCheckEnabled(enabled);
+  }
+
+  Future<UpdateCheckResult> checkForUpdates({bool automatic = false}) async {
+    if (checkingUpdate) {
+      return latestUpdate ??
+          UpdateCheckResult(
+            status: UpdateStatus.upToDate,
+            currentVersion: appVersion,
+          );
+    }
+    checkingUpdate = true;
+    notifyListeners();
+    try {
+      final result = await updateService.check(automatic: automatic);
+      appVersion = result.currentVersion;
+      latestUpdate = result;
+      return result;
+    } finally {
+      checkingUpdate = false;
+      notifyListeners();
     }
   }
 
@@ -485,11 +530,18 @@ class HomeScreen extends StatelessWidget {
               children: <Widget>[
                 _HomeHeader(onAppearance: onAppearance),
                 const SizedBox(height: 14),
+                if (controller.latestUpdate?.hasUpdate == true) ...<Widget>[
+                  _UpdateBanner(
+                    controller: controller,
+                    release: controller.latestUpdate!.release!,
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _OverviewCard(controller: controller),
                 const SizedBox(height: 14),
                 PrimaryGlassButton(
                   text: '一键签到',
-                  caption: '检查所有已启用游戏，今日成功项自动跳过',
+                  caption: '已签过的会自动跳过',
                   loading: controller.running,
                   enabled: !controller.running,
                   onClick: () => controller.checkinAll(),
@@ -517,7 +569,7 @@ class HomeScreen extends StatelessWidget {
                 if (accounts == 0) ...<Widget>[
                   const SizedBox(height: 14),
                   Text(
-                    '先到绑定页选择游戏，登录并确认角色后即可签到。',
+                    '先在绑定页添加账号。',
                     style: TextStyle(
                       color: scheme.onSurfaceVariant,
                       fontSize: 13,
@@ -534,7 +586,7 @@ class HomeScreen extends StatelessWidget {
                     children: <Widget>[
                       Icon(Icons.refresh_rounded, size: 17),
                       SizedBox(width: 6),
-                      Text('刷新本地状态'),
+                      Text('刷新'),
                     ],
                   ),
                 ),
@@ -543,6 +595,138 @@ class HomeScreen extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner({required this.controller, required this.release});
+
+  final HomeController controller;
+  final UpdateRelease release;
+
+  void _open(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) {
+        double? progress;
+        String? error;
+        bool downloading = false;
+        return StatefulBuilder(
+          builder: (BuildContext dCtx, StateSetter setLocal) {
+            return AlertDialog(
+              title: Text('发现新版本 ${release.tagName}'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (release.notes.isNotEmpty)
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Text(
+                          release.notes,
+                          style: Theme.of(dCtx).textTheme.bodySmall,
+                        ),
+                      ),
+                    ),
+                  if (downloading) ...<Widget>[
+                    const SizedBox(height: 12),
+                    LinearProgressIndicator(value: progress),
+                  ],
+                  if (error != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      error!,
+                      style: TextStyle(
+                        color: Theme.of(dCtx).colorScheme.error,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () =>
+                      controller.updateService.openReleasePage(release.htmlUrl),
+                  child: const Text('浏览器打开'),
+                ),
+                FilledButton(
+                  onPressed: downloading || release.apkUrl == null
+                      ? null
+                      : () async {
+                          setLocal(() {
+                            downloading = true;
+                            error = null;
+                          });
+                          try {
+                            final path = await controller.updateService
+                                .downloadApk(
+                              release,
+                              onProgress: (p) => setLocal(() => progress = p),
+                            );
+                            final res =
+                                await controller.updateService.installApk(path);
+                            if (res == 'permission' && dCtx.mounted) {
+                              setLocal(() {
+                                downloading = false;
+                                error = '请先允许安装未知应用，再点一次安装。';
+                              });
+                            } else if (res == 'failed' && dCtx.mounted) {
+                              setLocal(() {
+                                downloading = false;
+                                error = '打开安装器失败，可改用浏览器下载。';
+                              });
+                            } else if (dCtx.mounted) {
+                              Navigator.of(dCtx).pop();
+                            }
+                          } catch (_) {
+                            if (dCtx.mounted) {
+                              setLocal(() {
+                                downloading = false;
+                                error = '下载或校验失败。';
+                              });
+                            }
+                          }
+                        },
+                  child: Text(downloading ? '下载中…' : '下载更新'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return GlassCard(
+      strength: controller.glassStrength,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      onTap: () => _open(context),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.system_update_rounded, size: 19, color: scheme.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '有新版本 ${release.tagName}',
+              style: TextStyle(
+                color: scheme.onSurface,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: scheme.onSurfaceVariant,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -572,7 +756,7 @@ class _HomeHeader extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '本机执行 · ${SignRepository.day()}',
+                SignRepository.day(),
                 style: TextStyle(
                   color: scheme.onSurfaceVariant,
                   fontSize: 12,
@@ -611,16 +795,16 @@ class _OverviewCard extends StatelessWidget {
 
     final String title;
     if (controller.running) {
-      title = '正在检查签到';
+      title = '正在签到';
     } else if (accounts == 0) {
-      title = '准备开始';
+      title = '还没开始';
     } else if (ok > 0) {
-      title = '已完成 $ok 项签到';
+      title = '已完成 $ok 项';
     } else {
-      title = '今天，准备就绪';
+      title = '等待签到';
     }
     final String subtitle =
-        accounts == 0 ? '绑定游戏，开启你的每日签到' : '$accounts 条绑定 · 各游戏结果独立保存';
+        accounts == 0 ? '还没有绑定账号' : '$accounts 个账号';
 
     return GlassCard(
       strength: controller.glassStrength,
@@ -842,7 +1026,7 @@ class _ShortcutRow extends StatelessWidget {
           child: _ShortcutCard(
             icon: Icons.inventory_2_outlined,
             title: '角色 Box',
-            subtitle: boxChars > 0 ? '$boxChars 名角色' : '供 AI 读取',
+            subtitle: boxChars > 0 ? '$boxChars 名角色' : '查看角色',
             onTap: onNavigate == null ? null : () => onNavigate!(2),
           ),
         ),
@@ -1010,7 +1194,7 @@ class AccountsScreen extends StatelessWidget {
                   child: _EmptyHint(
                     icon: Icons.person_add_alt_1_rounded,
                     title: '还没有绑定账号',
-                    subtitle: '点右下角「添加账号」，在官方页面登录后本机加密保存会话。',
+                    subtitle: '在官方网页登录后保存到本机。',
                   ),
                 )
               : ListView.separated(
@@ -1237,7 +1421,7 @@ class BoxScreen extends StatelessWidget {
         return Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(
-            title: const Text('角色 Box · AI 读取'),
+            title: const Text('角色 Box'),
             backgroundColor: Colors.transparent,
             elevation: 0,
             actions: <Widget>[
@@ -1259,11 +1443,11 @@ class BoxScreen extends StatelessWidget {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Icon(Icons.auto_awesome_rounded, color: scheme.primary),
+                        Icon(Icons.inventory_2_outlined, color: scheme.primary),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'AI 助手导出（已脱敏）',
+                            '角色数据',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: text.titleMedium?.copyWith(
@@ -1276,8 +1460,8 @@ class BoxScreen extends StatelessWidget {
                     const SizedBox(height: 6),
                     Text(
                       snapshot == null
-                          ? '点击「同步 Box」从官方只读接口整理角色列表与今日签到状态。导出内容绝不包含 Cookie、Token 或密码。'
-                          : '最近同步：${snapshot.exportedAt} · ${snapshot.entries.length} 个角色条目 · 共 ${snapshot.totalCharacters} 名角色/干员',
+                          ? '点击同步从游戏官方读取角色列表，不含登录凭据。'
+                          : '${snapshot.entries.length} 个游戏 · ${snapshot.totalCharacters} 名角色 · ${snapshot.exportedAt}',
                       style: text.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -1308,7 +1492,7 @@ class BoxScreen extends StatelessWidget {
                                 )
                               : const Icon(Icons.sync_rounded),
                           label: Text(
-                            controller.boxLoading ? '同步中…' : '同步 Box',
+                            controller.boxLoading ? '同步中…' : '同步',
                           ),
                         ),
                         OutlinedButton.icon(
@@ -1316,18 +1500,18 @@ class BoxScreen extends StatelessWidget {
                               ? null
                               : () => _copy(
                                     context,
-                                    'Markdown 摘要',
+                                    '文本摘要',
                                     snapshot.toMarkdown(),
                                   ),
                           icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('复制 AI 摘要'),
+                          label: const Text('复制文本'),
                         ),
                         OutlinedButton.icon(
                           onPressed: snapshot == null
                               ? null
                               : () => _copy(
                                     context,
-                                    'JSON 数据',
+                                    'JSON',
                                     snapshot.toPrettyJson(),
                                   ),
                           icon: const Icon(Icons.data_object_rounded, size: 18),
@@ -1356,8 +1540,8 @@ class BoxScreen extends StatelessWidget {
                   children: <Widget>[
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('局域网只读 HTTP / MCP 服务'),
-                      subtitle: const Text('默认关闭；开启后 AI 助手可通过随机口令 URL 读取 Box'),
+                      title: const Text('局域网访问'),
+                      subtitle: const Text('打开后可供同一 Wi-Fi 下的设备读取'),
                       value: server.isRunning,
                       onChanged: (enable) async {
                         final err =
@@ -1372,17 +1556,17 @@ class BoxScreen extends StatelessWidget {
                     if (server.isRunning) ...<Widget>[
                       const Divider(height: 16),
                       _EndpointRow(
-                        label: 'AI 摘要 (Markdown)',
+                        label: '文本',
                         url: server.boxMarkdownUrl,
                         onCopy: () => _copy(
                           context,
-                          'Markdown 地址',
+                          '文本地址',
                           server.boxMarkdownUrl,
                         ),
                       ),
                       const SizedBox(height: 6),
                       _EndpointRow(
-                        label: '结构化数据 (JSON)',
+                        label: 'JSON',
                         url: server.boxJsonUrl,
                         onCopy: () => _copy(
                           context,
@@ -1392,7 +1576,7 @@ class BoxScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       _EndpointRow(
-                        label: 'MCP 工具端点 (POST)',
+                        label: 'MCP',
                         url: server.mcpUrl,
                         onCopy: () => _copy(
                           context,
@@ -1408,8 +1592,8 @@ class BoxScreen extends StatelessWidget {
               if (snapshot == null || snapshot.entries.isEmpty)
                 const _EmptyHint(
                   icon: Icons.inventory_2_outlined,
-                  title: '尚未同步角色 Box',
-                  subtitle: '绑定账号后点击上方「同步 Box」，即可查看并导出给 AI 助手分析。',
+                  title: '还没有角色数据',
+                  subtitle: '绑定账号后点同步即可查看。',
                 )
               else
                 for (final entry in snapshot.entries)
@@ -1595,7 +1779,7 @@ class RecordsScreen extends StatelessWidget {
                 const _EmptyHint(
                   icon: Icons.fact_check_outlined,
                   title: '今天还没有记录',
-                  subtitle: '完成一次签到后，每项任务的检查结果会出现在这里。',
+                  subtitle: '签到后的结果会显示在这里。',
                 )
               else
                 ...groups,
@@ -1764,7 +1948,7 @@ class _HistorySummaryCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '历史汇总（近 90 天）',
+                  '历史记录',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: text.titleMedium?.copyWith(
@@ -1777,7 +1961,7 @@ class _HistorySummaryCard extends StatelessWidget {
           const SizedBox(height: 8),
           if (recent.isEmpty)
             Text(
-              '暂无历史签到统计，完成签到后将按日期自动汇总。',
+              '还没有历史记录。',
               style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             )
           else

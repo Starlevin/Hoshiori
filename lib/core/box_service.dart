@@ -234,7 +234,7 @@ class PlayerBoxSnapshot {
         'app_version': appVersion,
         'exported_at': exportedAt,
         'day': day,
-        'privacy': '不含任何 Cookie、Token、密钥、密码或设备指纹。',
+        'privacy': '不含登录凭据',
         'game_count': entries.length,
         'total_characters': totalCharacters,
         'games': entries.map((e) => e.toJson()).toList(),
@@ -242,36 +242,30 @@ class PlayerBoxSnapshot {
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 
-  /// 生成精简、结构化的 Markdown 文本，便于直接粘贴给 AI 助手分析配队/养成。
+  /// 生成简洁的角色清单 Markdown。
   String toMarkdown() {
     final buf = StringBuffer();
-    buf.writeln('# 星栞 Hoshiori · 游戏角色 Box 快照');
-    buf.writeln('- 导出时间：$exportedAt（统计日：$day）');
-    buf.writeln('- 游戏/角色数：${entries.length} 个游戏账号条目，共 $totalCharacters 名角色/干员');
-    buf.writeln('- 隐私说明：本快照仅包含脱敏角色信息与签到状态，不包含任何登录凭据。');
+    buf.writeln('# 角色 Box');
+    buf.writeln('更新时间：$exportedAt');
     buf.writeln();
 
     if (entries.isEmpty) {
-      buf.writeln('当前暂无已绑定账号或 Box 数据。');
+      buf.writeln('暂无角色数据。');
       return buf.toString();
     }
 
     for (final entry in entries) {
-      buf.writeln('## ${entry.gameTitle}（${entry.roleName}）');
+      buf.writeln('## ${entry.gameTitle} · ${entry.roleName}');
       final meta = <String>[
-        if (entry.roleUid.isNotEmpty) 'UID: ${entry.roleUid}',
-        if (entry.region.isNotEmpty) '区服: ${entry.region}',
-        if (entry.level != null) '等级: ${entry.level}',
-        '今日签到: ${_checkinLabel(entry.todayCheckinStatus)}',
+        if (entry.roleUid.isNotEmpty) 'UID ${entry.roleUid}',
+        if (entry.region.isNotEmpty) entry.region,
+        if (entry.level != null) 'Lv.${entry.level}',
+        '今日${_checkinLabel(entry.todayCheckinStatus)}',
       ];
-      buf.writeln('- ${meta.join(' | ')}');
-      if (entry.note.isNotEmpty) {
-        buf.writeln('- 说明：${entry.note}');
-      }
+      buf.writeln(meta.join(' · '));
       if (entry.characters.isEmpty) {
-        buf.writeln('- 角色清单：暂未拉取到详细角色列表（可在官方社区公开战绩权限后刷新）。');
+        buf.writeln('未获取到角色列表');
       } else {
-        buf.writeln('- 角色清单（${entry.characters.length}）：');
         final sorted = List<BoxCharacter>.from(entry.characters)
           ..sort((a, b) {
             final r = (b.rarity ?? 0).compareTo(a.rarity ?? 0);
@@ -287,7 +281,7 @@ class PlayerBoxSnapshot {
             if (c.profession != null && c.profession!.isNotEmpty) c.profession!,
           ];
           buf.writeln(
-              '  - ${c.name}${tags.isEmpty ? '' : '（${tags.join(' · ')}）'}');
+              '- ${c.name}${tags.isEmpty ? '' : '（${tags.join(' · ')}）'}');
         }
       }
       buf.writeln();

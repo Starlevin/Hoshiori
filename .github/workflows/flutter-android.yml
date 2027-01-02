@@ -55,6 +55,8 @@ jobs:
         run: |
           flutter --version
           flutter pub get --enforce-lockfile
+      - name: Workspace checks
+        run: python3 scripts/check.py
       - name: Analyze
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
       - name: Test
